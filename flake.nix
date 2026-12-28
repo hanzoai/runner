@@ -60,8 +60,9 @@
             (lib.lowPrio clang)
             (lib.getLib llvmPackages.libclang)
             pkg-config
-            rustc
-            cargo
+            (rustPackages_1_89.rustc or rustc)
+            (rustPackages_1_89.cargo or cargo)
+            stdenv.cc.libc
             kubectl
             skopeo
             unzip
@@ -213,7 +214,13 @@ EOF
               WorkingDir = work;
               User = "${uid}:${gid}";
               Env = [
-                "PATH=${home}/.local/bin:/usr/local/bin:/bin"
+                "PATH=${home}/.local/bin:/usr/local/go/bin:/usr/local/bin:/bin"
+                "GOTOOLCHAIN=auto"
+                "PKG_CONFIG_PATH=/lib/pkgconfig:/share/pkgconfig"
+                "GOFLAGS=-p=2"
+                "CARGO_BUILD_JOBS=2"
+                "CMAKE_BUILD_PARALLEL_LEVEL=2"
+                "LIBCLANG_PATH=/lib"
                 "HOME=${home}"
                 "HANZO_WORK_DIR=${work}"
                 "HANZO_DATA_DIR=${dataDir}"
