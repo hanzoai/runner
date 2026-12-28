@@ -43,10 +43,7 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
 
 ## Validation
 
-```sh
-sh scripts/test-runner.sh
-go test -count=1 ./...
-```
+Factory runs `scripts/test-runner.sh` through `hanzo.yml`. Each entrypoint case starts with a clean environment and a mock runner. Negative cases assert the reason for refusal, including a plaintext broker. Run `go test -count=1 ./...` through managed CI for the Go packages.
 
 ## License
 
