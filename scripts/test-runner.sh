@@ -139,6 +139,18 @@ grep -Fq -- "--once" "$rtmp/ci.out" || fail "CI ephemeral --once flag missing"
 grep -Fq "GOFLAGS=-p=2 JOBS=2" "$rtmp/ci.out" || fail "bounded GOFLAGS/CARGO_BUILD_JOBS defaults missing"
 echo "ok: CI runner auto-detection and :host native VM execution verified"
 
+# Broker UDS path allows Go inotify waitForBroker to await sidecar socket bind (no pre-register sleep loop)
+mkdir -p "$rtmp/brokerdir"
+MOCK_OUT="$rtmp/ci_uds.out" HOME="$rtmp/home" TMPDIR="$rtmp/tmp" \
+  HANZO_WORK_DIR="$rtmp/work" HANZO_DATA_DIR="$rtmp/data" HANZO_RUNNER_BIN="$rtmp/bin/runner" \
+  RUNNER_INSTANCE_URL="https://factory.hanzo.ai" \
+  HANZO_RUNNER_BROKER="zap+unix://$rtmp/brokerdir/broker.sock" \
+  RUNNER_LABELS="linux-amd64" \
+  RUNNER_EPHEMERAL="true" \
+  sh "$runner_init"
+grep -Fq "BROKER=zap+unix://$rtmp/brokerdir/broker.sock" "$rtmp/ci_uds.out" || fail "broker UDS handoff to runner register failed"
+echo "ok: broker UDS handoff lets Go inotify waitForBroker await sidecar bind"
+
 # Fail-closed security checks
 if HOME="$rtmp/home" TMPDIR="$rtmp/tmp" RUNNER_INSTANCE_URL="${plain_http}factory.zt" sh "$runner_init" true 2>/dev/null; then
   fail "expected refusal for plaintext HTTP RUNNER_INSTANCE_URL"

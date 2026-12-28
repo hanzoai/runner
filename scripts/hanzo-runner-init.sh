@@ -207,7 +207,8 @@ if [ -n "${RUNNER_INSTANCE_URL:-}${RUNNER_URL:-}${HANZO_RUNNER_BROKER:-}${RUNNER
     unix:///*)     sock_path="${HANZO_RUNNER_BROKER#unix://}" ;;
   esac
   if [ -n "$sock_path" ]; then
-    [ -S "$sock_path" ] || fail "broker ZAP unix socket $sock_path is not ready"
+    sock_dir=$(dirname "$sock_path")
+    [ -d "$sock_dir" ] || fail "broker ZAP unix socket directory $sock_dir does not exist"
   fi
 
   runner_bin=$(resolve_runner)
