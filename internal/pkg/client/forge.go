@@ -1,0 +1,502 @@
+// Copyright 2026 Hanzo AI, Inc. All rights reserved.
+// Copyright 2022 The Gitea Authors. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package client
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	forge "hanzo.ai/git/modules/actions/runner"
+
+	log "github.com/sirupsen/logrus"
+	"github.com/valyala/fasthttp"
+	zhttp "zap-proto.io/http"
+	"zap-proto.io/zip"
+)
+
+// Forge is a live handle to one forge. Every operation is a zip.Call addressed
+// by the op's name, so the runner never spells a URL: the forge registers
+// POST /v1/runner/<name> and zip derives the name both ends use from it.
+type Forge struct {
+	address string // as configured, and what a job is told its forge is
+	uuid    string // the handle the forge gave this runner; empty until it registers
+	tokens  Tokens // the owner's credential the runner runs with
+	conn    *zip.Conn
+	wire    *wire
+}
+
+var _ Client = (*Forge)(nil)
+
+// IsLoopbackHost reports whether host (without port or brackets) is loopback.
+func IsLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// ValidateForgeURL checks that address is an https:// URL (or loopback-only http:// / zap:// URL).
+func ValidateForgeURL(address string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "zap") {
+		return nil, fmt.Errorf("forge address %q is not an absolute URL", address)
+	}
+	if (u.Scheme == "http" || u.Scheme == "zap") && !IsLoopbackHost(u.Hostname()) {
+		return nil, fmt.Errorf("address %q uses plaintext %s:// for a non-loopback host; use zap+unix:// or https://", address, u.Scheme)
+	}
+	return u, nil
+}
+
+// ParseBrokerUnixSocket parses `zap+unix:///path/to/broker.sock` or `unix:///path/to/broker.sock`
+// into a clean absolute socket path. The boolean reports whether raw used a unix scheme.
+func ParseBrokerUnixSocket(raw string) (string, bool, error) {
+	s := strings.TrimSpace(raw)
+	var rest string
+	switch {
+	case strings.HasPrefix(s, "zap+unix:"):
+		rest = strings.TrimPrefix(s, "zap+unix:")
+	case strings.HasPrefix(s, "unix:"):
+		rest = strings.TrimPrefix(s, "unix:")
+	default:
+		return "", false, nil
+	}
+	if !strings.HasPrefix(rest, "//") {
+		return "", true, fmt.Errorf("unix broker address %q must use zap+unix:///abs/path.sock or unix:///abs/path.sock", raw)
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", true, fmt.Errorf("unix broker address %q must carry an empty host and absolute socket path", raw)
+	}
+	if u.Path == "" || !filepath.IsAbs(u.Path) {
+		return "", true, fmt.Errorf("unix broker address %q must specify an absolute socket path", raw)
+	}
+	cleaned := filepath.Clean(u.Path)
+	if cleaned == "/" || cleaned == "." {
+		return "", true, fmt.Errorf("unix broker address %q does not name a socket file", raw)
+	}
+	return cleaned, true, nil
+}
+
+// New returns a handle to the forge at address. Every call carries the access
+// token tokens gives for it, and uuid, the handle the forge gave this runner when it
+// registered (empty while registering); wait bounds a call, and insecure accepts a
+// certificate this host does not trust.
+func New(address, uuid string, tokens Tokens, insecure bool, wait time.Duration) (*Forge, error) {
+	if _, err := ValidateForgeURL(address); err != nil {
+		return nil, err
+	}
+	for _, envKey := range []string{"RUNNER_INSTANCE_URL", "RUNNER_URL"} {
+		if envURL := strings.TrimSpace(os.Getenv(envKey)); envURL != "" {
+			if _, err := ValidateForgeURL(envURL); err != nil {
+				return nil, fmt.Errorf("%s: %w", envKey, err)
+			}
+		}
+	}
+	// A pod's runner reaches the forge through its broker over the same binary ZAP
+	// zip.Conn path, and tells its jobs the forge's own address: artifacts and the like
+	// are the job's to fetch, with the job's own token.
+	via := address
+	if b := BrokerFromEnv(); b != "" {
+		via = b
+	}
+	conn, w, err := dial(via, insecure, wait)
+	if err != nil {
+		return nil, err
+	}
+	return &Forge{address: address, uuid: uuid, tokens: tokens, conn: conn, wire: w}, nil
+}
+
+// credential is what a call presents: the owner's bearer, and which of its runners is
+// calling.
+func (f *Forge) credential(ctx context.Context) (forge.Credential, error) {
+	token, err := f.tokens.Token(ctx)
+	if err != nil {
+		return forge.Credential{}, err
+	}
+	return forge.Credential{UUID: f.uuid, Token: "Bearer " + token}, nil
+}
+
+func (f *Forge) Address() string { return f.address }
+
+// scheme names the wire a runner reaches its forge over: ordinary HTTP/HTTPS or
+// native ZAP, with a ceiling on the wait and the operator's answer on certificates.
+//
+// It is the runner's own scheme rather than "http" and "https" because
+// declaring a transport REPLACES the one registered under that name. Taking
+// those two names would leave the process able to dial plain HTTP through zip
+// and no longer able to serve it — a capability removed at a distance from
+// whatever asked for it next.
+const (
+	scheme                 = "forge"
+	defaultPQTLSPath       = "/etc/hanzo/pq-zap-tls"
+	defaultPQTLSServerName = "hanzo-pq-zap.internal"
+)
+
+var (
+	dialMu    sync.Mutex
+	pqTLSPath = defaultPQTLSPath
+)
+
+// dial resolves the configured address to the wire the runner speaks over it.
+//
+// The ceiling is not optional: a call is not cancellable once it is on the wire
+// — a context deadline fails it before the first byte and never after — so a
+// forge that accepts a connection and then says nothing would hold the poll
+// loop for as long as it liked.
+func dial(address string, insecure bool, wait time.Duration) (*zip.Conn, *wire, error) {
+	sockPath, isUnix, err := ParseBrokerUnixSocket(address)
+	if err != nil {
+		return nil, nil, err
+	}
+	if isUnix {
+		dialMu.Lock()
+		defer dialMu.Unlock()
+
+		var w *wire
+		zip.RegisterTransport(scheme, zip.Transport{Dial: func(_ string) zip.Client {
+			zt := zhttp.Dial("unix", sockPath)
+			if wait > 0 {
+				zt.SetDialTimeout(wait)
+				zt.SetReadTimeout(wait)
+			}
+			w = &wire{zapClient: zt, failed: map[string]error{}}
+			return w
+		}})
+		conn, err := zip.Dial(scheme + "://unix")
+		return conn, w, err
+	}
+
+	u, err := ValidateForgeURL(address)
+	if err != nil {
+		return nil, nil, err
+	}
+	secure := u.Scheme == "https"
+	var tlsCfg *tls.Config
+	if secure {
+		tlsCfg, err = verify(u.Hostname(), insecure, pqTLSPath)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	dialMu.Lock()
+	defer dialMu.Unlock()
+
+	var w *wire // zip.Dial dials the transport before it returns
+	zip.RegisterTransport(scheme, zip.Transport{Dial: func(addr string) zip.Client {
+		if u.Scheme == "zap" {
+			zt := zhttp.Dial("tcp", addr)
+			if wait > 0 {
+				zt.SetDialTimeout(wait)
+				zt.SetReadTimeout(wait)
+			}
+			w = &wire{zapClient: zt, failed: map[string]error{}}
+			return w
+		}
+		w = &wire{HostClient: &fasthttp.HostClient{
+			Addr:                   port(addr, secure),
+			IsTLS:                  secure,
+			TLSConfig:              tlsCfg,
+			DisablePathNormalizing: true,
+			ReadTimeout:            wait,
+			WriteTimeout:           wait,
+		}, failed: map[string]error{}}
+		return w
+	}})
+	// Host only: the op plane answers at the root of the forge, and a dialer
+	// cannot use a path.
+	conn, err := zip.Dial(scheme + "://" + u.Host)
+	return conn, w, err
+}
+
+// wire is the transport client a forge (or broker) is reached over. It states the
+// request's scheme as the client's own when speaking over HTTP/HTTPS: zip addresses
+// a call by host and path and leaves the URI's scheme at fasthttp's default, http,
+// and a HostClient with IsTLS refuses a request whose scheme says otherwise ("can't
+// follow redirects to a different protocol") before it dials, so an https forge was
+// unreachable. And it keeps each op's last transport error as the transport gave it:
+// zip.Call reports one as text, and whether a call left this host (unsent) is read
+// from the error's type.
+type wire struct {
+	*fasthttp.HostClient
+	zapClient *zhttp.Transport
+	mu        sync.Mutex
+	failed    map[string]error // by the op's path; nil once a call reached the forge
+}
+
+func (c *wire) Do(req *fasthttp.Request, resp *fasthttp.Response) error {
+	var err error
+	if c.zapClient != nil {
+		err = c.zapClient.Do(req, resp)
+	} else {
+		if c.IsTLS {
+			req.URI().SetScheme("https")
+		} else {
+			req.URI().SetScheme("http")
+		}
+		err = c.HostClient.Do(req, resp)
+	}
+	c.mu.Lock()
+	c.failed[string(req.URI().Path())] = err
+	c.mu.Unlock()
+	return err
+}
+
+// last is the transport error of op's last call, nil when it reached the forge.
+func (c *wire) last(op string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.failed[zip.CallPath+op]
+}
+
+// unsent reports whether err, a call's transport error, came before the request
+// left this host: the forge's name did not resolve, or no connection to it was
+// made. The forge saw nothing of such a call. A failure once the request was
+// written — a reply that did not come in time, a connection closed or reset
+// before the answer — is not unsent: the forge may have acted on it.
+func unsent(err error) bool {
+	var dns *net.DNSError
+	var op *net.OpError
+	switch {
+	case err == nil:
+		return false
+	case errors.As(err, &dns):
+		return true
+	case errors.As(err, &op):
+		return op.Op == "dial"
+	}
+	return errors.Is(err, fasthttp.ErrDialTimeout)
+}
+
+// port defaults the port a URL usually omits and a dialer never can.
+func port(addr string, secure bool) string {
+	if strings.LastIndex(addr, ":") > strings.LastIndex(addr, "]") {
+		return addr
+	}
+	if secure {
+		return addr + ":443"
+	}
+	return addr + ":80"
+}
+
+func verify(hostname string, insecure bool, pqDir string) (*tls.Config, error) {
+	if insecure {
+		return &tls.Config{InsecureSkipVerify: true}, nil //nolint:gosec // the operator asked for it
+	}
+	if pqBundleExists(pqDir) && isInternalHost(hostname) {
+		cert, err := tls.LoadX509KeyPair(filepath.Join(pqDir, "tls.crt"), filepath.Join(pqDir, "tls.key"))
+		if err != nil {
+			return nil, fmt.Errorf("load pure-pq keypair: %w", err)
+		}
+		caPEM, err := os.ReadFile(filepath.Join(pqDir, "ca.crt"))
+		if err != nil {
+			return nil, fmt.Errorf("read pure-pq ca: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, errors.New("parse pure-pq ca: no certificates found")
+		}
+		cfg := &tls.Config{
+			Certificates:           []tls.Certificate{cert},
+			RootCAs:                pool,
+			MinVersion:             tls.VersionTLS13,
+			MaxVersion:             tls.VersionTLS13,
+			CurvePreferences:       []tls.CurveID{tls.MLKEM1024},
+			SessionTicketsDisabled: true,
+		}
+		if len(cert.Certificate) > 0 {
+			if leaf, perr := x509.ParseCertificate(cert.Certificate[0]); perr == nil {
+				if !certMatchesHost(leaf, hostname) && slices.Contains(leaf.DNSNames, defaultPQTLSServerName) {
+					cfg.ServerName = defaultPQTLSServerName
+				}
+			}
+		}
+		return cfg, nil
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS13}, nil
+}
+
+func certMatchesHost(leaf *x509.Certificate, hostname string) bool {
+	if ip := net.ParseIP(hostname); ip != nil {
+		for _, san := range leaf.IPAddresses {
+			if san.Equal(ip) {
+				return true
+			}
+		}
+		return false
+	}
+	return leaf.VerifyHostname(hostname) == nil
+}
+
+func pqBundleExists(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	for _, name := range []string{"ca.crt", "tls.crt", "tls.key"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+func isInternalHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return false
+	}
+	if h == "localhost" || !strings.Contains(h, ".") ||
+		strings.HasSuffix(h, ".zt") ||
+		strings.HasSuffix(h, ".internal") ||
+		strings.HasSuffix(h, ".local") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	}
+	return false
+}
+
+func (f *Forge) Register(ctx context.Context, in *forge.RegisterIn) (*forge.RegisterOut, error) {
+	cred, err := f.credential(ctx)
+	if err != nil {
+		return nil, err
+	}
+	in.Credential = cred
+	return take(zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, f.conn, "post_runner_register", in))
+}
+
+// declareTries is how many times Declare is sent when it never leaves this
+// host, declareStep how much longer each wait between is than the last: 2, 4,
+// 6, 8 and 10 s.
+const (
+	declareTries = 6
+	declareStep  = 2 * time.Second
+)
+
+// Declare is sent again when it never left this host (unsent): a pod's network
+// may not answer at its first moment, and a daemon that fails to declare exits.
+// Declaring is idempotent, and an unsent declare was never seen; any answer the
+// forge gave, and any failure after the request was sent, is returned at once.
+func (f *Forge) Declare(ctx context.Context, in *forge.DeclareIn) (*forge.DeclareOut, error) {
+	cred, err := f.credential(ctx)
+	if err != nil {
+		return nil, err
+	}
+	in.Credential = cred
+	const op = "post_runner_declare"
+	for try := 1; ; try++ {
+		out, err := take(zip.Call[forge.DeclareIn, forge.DeclareOut](ctx, f.conn, op, in))
+		if err == nil || try == declareTries || !unsent(f.wire.last(op)) {
+			return out, err
+		}
+		wait := time.Duration(try) * declareStep
+		log.WithError(err).Warnf("declare: the forge was not reached (try %d of %d); again in %s", try, declareTries, wait)
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (f *Forge) Task(ctx context.Context, in *forge.TaskIn) (*forge.TaskOut, error) {
+	cred, err := f.credential(ctx)
+	if err != nil {
+		return nil, err
+	}
+	in.Credential = cred
+	return take(zip.Call[forge.TaskIn, forge.TaskOut](ctx, f.conn, "post_runner_task", in))
+}
+
+func (f *Forge) State(ctx context.Context, in *forge.StateIn) (*forge.StateOut, error) {
+	cred, err := f.credential(ctx)
+	if err != nil {
+		return nil, err
+	}
+	in.Credential = cred
+	return take(zip.Call[forge.StateIn, forge.StateOut](ctx, f.conn, "post_runner_state", in))
+}
+
+func (f *Forge) Log(ctx context.Context, in *forge.LogIn) (*forge.LogOut, error) {
+	cred, err := f.credential(ctx)
+	if err != nil {
+		return nil, err
+	}
+	in.Credential = cred
+	return take(zip.Call[forge.LogIn, forge.LogOut](ctx, f.conn, "post_runner_log", in))
+}
+
+// take gives the caller a reply it owns.
+//
+// ZAP reads text and bytes without copying — zap.Object.Text is an
+// unsafe.String over the message — and zip.Call decodes the reply and then
+// hands the response object back to fasthttp's pool. Every string a reply
+// carries therefore points into memory the next call writes over. Measured on
+// this wire: a runner token registered as "runner-secret" read back
+// "1.2.3r-secret" one call later, the version string of the call in between
+// laid over its first five bytes, and the forge answered 401 to a runner that
+// was registered.
+//
+// So a reply is copied here, at the one door replies come through, and nothing
+// downstream has to know where its strings came from.
+func take[Out any](out *Out, err error) (*Out, error) {
+	if out != nil {
+		own(reflect.ValueOf(out).Elem())
+	}
+	var fault *zip.HTTPError
+	if errors.As(err, &fault) {
+		fault.Code, fault.Msg = strings.Clone(fault.Code), strings.Clone(fault.Msg)
+	}
+	return out, err
+}
+
+// own replaces every string and every []byte reachable from v with a copy.
+func own(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.String:
+		if v.CanSet() && v.Len() > 0 {
+			v.SetString(strings.Clone(v.String()))
+		}
+	case reflect.Slice:
+		if v.IsNil() {
+			return
+		}
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			if v.CanSet() {
+				v.SetBytes(bytes.Clone(v.Bytes()))
+			}
+			return
+		}
+		fallthrough
+	case reflect.Array:
+		for i := range v.Len() {
+			own(v.Index(i))
+		}
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			own(v.Elem())
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			own(v.Field(i))
+		}
+	}
+}

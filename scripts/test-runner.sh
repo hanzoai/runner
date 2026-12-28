@@ -1,6 +1,6 @@
 #!/bin/sh
-# Supply-chain, zero-vendor, zero-plaintext-HTTP, zero-.svc, and behavioral
-# entrypoint gate for hanzoai/runner (oci.hanzo.ai/hanzoai/runner).
+# Supply-chain, zero-vendor, zero-git-runner, zero-plaintext-HTTP, zero-.svc,
+# and behavioral entrypoint gate for hanzoai/runner (oci.hanzo.ai/hanzoai/runner).
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -31,11 +31,12 @@ case "$ver" in
   *) fail "runner.version '$ver' is not valid semver" ;;
 esac
 
-# 3. Dockerfile & Nix supply-chain audit: zero legacy actions-runner, doctl,
-#    helm, apt-get, curl/wget binary downloads, plain HTTP, or .svc DNS.
+# 3. Dockerfile & Nix supply-chain audit: zero legacy git-runner, actions-runner,
+#    doctl, helm, apt-get, curl/wget binary downloads, plain HTTP, or .svc DNS.
 plain_http="http""://"
 svc_cluster=".svc.cluster"".local"
 svc_hanzo=".hanzo"".svc"
+legacy_git_runner="git""-runner"
 
 for forbidden in \
   "actions/actions-runner" \
@@ -47,19 +48,21 @@ for forbidden in \
   "curl " \
   "wget " \
   "docker:28-dind" \
+  "$legacy_git_runner" \
   "$plain_http" \
   "$svc_cluster" \
   "$svc_hanzo"; do
-  if grep -Fq "$forbidden" "$root/Dockerfile" "$root/hanzo.yml" "$root/flake.nix"; then
-    fail "forbidden legacy/insecure token '$forbidden' found in Dockerfile, hanzo.yml, or flake.nix"
+  if grep -Fq "$forbidden" "$root/Dockerfile" "$root/hanzo.yml" "$root/flake.nix" "$root/LLM.md"; then
+    fail "forbidden legacy/insecure token '$forbidden' found in Dockerfile, hanzo.yml, flake.nix, or LLM.md"
   fi
 done
-echo "ok: Dockerfile, hanzo.yml, and flake.nix pass zero-vendor/zero-curl/zero-HTTP/zero-.svc audit"
+echo "ok: Dockerfile, hanzo.yml, flake.nix, and LLM.md pass zero-git-runner/zero-vendor/zero-HTTP/zero-.svc audit"
 
 # 4. Required sovereign components in Dockerfile, hanzo.yml, and flake.nix.
 grep -Fq "repo: oci.hanzo.ai/hanzoai/runner" "$root/hanzo.yml" || fail "hanzo.yml must publish oci.hanzo.ai/hanzoai/runner"
 grep -Fq "platforms: [linux/amd64, linux/arm64]" "$root/hanzo.yml" || fail "hanzo.yml must target linux/amd64 and linux/arm64"
 grep -Fq "FROM scratch" "$root/Dockerfile" || fail "Dockerfile final stage must be FROM scratch"
+grep -Fq "/rootfs/bin/runner" "$root/Dockerfile" || fail "Dockerfile must build /rootfs/bin/runner directly from repo source"
 grep -Fq "ENTRYPOINT [\"/bin/tini\", \"--\", \"/bin/hanzo-runner-init\"]" "$root/Dockerfile" || fail "Dockerfile must use tini + /bin/hanzo-runner-init"
 grep -Fq "https://oci.zt" "$root/flake.nix" || fail "flake.nix must configure Pure-PQ https://oci.zt mirror"
 
@@ -76,9 +79,11 @@ runner_init="$root/scripts/hanzo-runner-init.sh"
 sh -n "$runner_init"
 echo "ok: sh -n scripts/hanzo-runner-init.sh"
 
-if grep -Fq "$plain_http" "$runner_init" || grep -Fq "$svc_cluster" "$runner_init" || grep -Fq "$svc_hanzo" "$runner_init"; then
-  fail "scripts/hanzo-runner-init.sh contains forbidden plaintext HTTP or .svc DNS"
-fi
+for forbidden in "$plain_http" "$svc_cluster" "$svc_hanzo" "$legacy_git_runner"; do
+  if grep -Fq "$forbidden" "$runner_init"; then
+    fail "scripts/hanzo-runner-init.sh contains forbidden token '$forbidden'"
+  fi
+done
 
 rtmp=$(mktemp -d "${TMPDIR:-/tmp}/test-hanzo-runner.XXXXXX") || exit 1
 trap 'rm -rf "$rtmp"' EXIT HUP INT TERM
@@ -86,17 +91,17 @@ mkdir -p "$rtmp/bin" "$rtmp/work" "$rtmp/data" "$rtmp/tmp" "$rtmp/home" "$rtmp/p
 printf 'SYS-CA\n' > "$rtmp/sys-ca.crt"
 printf 'PQ-CA\n' > "$rtmp/pq/ca.crt"
 
-cat > "$rtmp/bin/git-runner" <<'MOCK'
+cat > "$rtmp/bin/runner" <<'MOCK'
 #!/bin/sh
 set -eu
 if [ "${1:-}" = "register" ]; then
   printf '{"uuid":"u-1"}\n' > .runner
   exit 0
 fi
-printf 'SUB=%s ARGS=%s BROKER=%s LABELS=%s\n' "${1:-}" "$*" "${HANZO_RUNNER_BROKER:-}" "${GIT_RUNNER_LABELS:-}" > "${MOCK_OUT:?}"
+printf 'SUB=%s ARGS=%s BROKER=%s LABELS=%s GOFLAGS=%s JOBS=%s\n' "${1:-}" "$*" "${HANZO_RUNNER_BROKER:-}" "${RUNNER_LABELS:-}" "${GOFLAGS:-}" "${CARGO_BUILD_JOBS:-}" > "${MOCK_OUT:?}"
 exit 0
 MOCK
-chmod 0755 "$rtmp/bin/git-runner"
+chmod 0755 "$rtmp/bin/runner"
 
 # PQ CA trust + CD explicit command execution
 merged=$(
@@ -109,27 +114,35 @@ case "$merged" in
   *) fail "PQ ZAP TLS CA merge failed" ;;
 esac
 
-# CI runner execution (:host labels + --once ephemeral)
+# Direct oci-push subcommand dispatch
+MOCK_OUT="$rtmp/oci.out" HOME="$rtmp/home" TMPDIR="$rtmp/tmp" \
+  HANZO_WORK_DIR="$rtmp/work" HANZO_DATA_DIR="$rtmp/data" HANZO_RUNNER_BIN="$rtmp/bin/runner" \
+  sh "$runner_init" oci-push --image oci.hanzo.ai/hanzoai/demo:1.0.0 --file /bin/sh:/bin/sh
+grep -Fq "SUB=oci-push" "$rtmp/oci.out" || fail "oci-push subcommand dispatch failed"
+echo "ok: native runner oci-push subcommand dispatch verified"
+
+# CI runner execution (:host labels + --once ephemeral + bounded GOFLAGS/CARGO_BUILD_JOBS)
 MOCK_OUT="$rtmp/ci.out" HOME="$rtmp/home" TMPDIR="$rtmp/tmp" \
-  HANZO_WORK_DIR="$rtmp/work" HANZO_DATA_DIR="$rtmp/data" HANZO_GIT_RUNNER_BIN="$rtmp/bin/git-runner" \
-  GIT_RUNNER_URL="https://factory.hanzo.ai" \
+  HANZO_WORK_DIR="$rtmp/work" HANZO_DATA_DIR="$rtmp/data" HANZO_RUNNER_BIN="$rtmp/bin/runner" \
+  RUNNER_INSTANCE_URL="https://factory.hanzo.ai" \
   HANZO_RUNNER_BROKER="https://broker.zt" \
   RUNNER_LABELS="hanzo-build-linux-amd64,ubuntu-latest:host" \
-  GIT_RUNNER_EPHEMERAL="true" \
+  RUNNER_EPHEMERAL="true" \
   sh "$runner_init"
 grep -Fq "LABELS=hanzo-build-linux-amd64:host,ubuntu-latest:host" "$rtmp/ci.out" || fail "CI :host label normalization failed"
 grep -Fq -- "--once" "$rtmp/ci.out" || fail "CI ephemeral --once flag missing"
+grep -Fq "GOFLAGS=-p=2 JOBS=2" "$rtmp/ci.out" || fail "bounded GOFLAGS/CARGO_BUILD_JOBS defaults missing"
 echo "ok: CI runner auto-detection and :host native VM execution verified"
 
 # Fail-closed security checks
-if HOME="$rtmp/home" TMPDIR="$rtmp/tmp" GIT_RUNNER_URL="${plain_http}factory.zt" sh "$runner_init" true 2>/dev/null; then
-  fail "expected refusal for plaintext HTTP GIT_RUNNER_URL"
+if HOME="$rtmp/home" TMPDIR="$rtmp/tmp" RUNNER_INSTANCE_URL="${plain_http}factory.zt" sh "$runner_init" true 2>/dev/null; then
+  fail "expected refusal for plaintext HTTP RUNNER_INSTANCE_URL"
 fi
 if HOME="$rtmp/home" TMPDIR="$rtmp/tmp" HANZO_OCI_REGISTRY="https://oci${svc_cluster}" sh "$runner_init" true 2>/dev/null; then
   fail "expected refusal for .svc.cluster.local endpoint"
 fi
-if HOME="$rtmp/home" TMPDIR="$rtmp/tmp" HANZO_GIT_RUNNER_BIN="$rtmp/bin/git-runner" \
-   GIT_RUNNER_URL="https://factory.hanzo.ai" HANZO_IAM_ASSERTION="/run/secrets/token" sh "$runner_init" 2>/dev/null; then
+if HOME="$rtmp/home" TMPDIR="$rtmp/tmp" HANZO_RUNNER_BIN="$rtmp/bin/runner" \
+   RUNNER_INSTANCE_URL="https://factory.hanzo.ai" HANZO_IAM_ASSERTION="/run/secrets/token" sh "$runner_init" 2>/dev/null; then
   fail "expected refusal when HANZO_IAM_ASSERTION leaks into runner container"
 fi
 echo "ok: fail-closed refusals verified"

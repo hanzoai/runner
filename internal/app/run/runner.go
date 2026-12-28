@@ -1,0 +1,437 @@
+// Copyright 2022 The Gitea Authors. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package run
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/hanzoai/act/artifactcache"
+	"github.com/hanzoai/act/common"
+	"github.com/hanzoai/act/model"
+	"github.com/hanzoai/act/runner"
+	"github.com/hanzoai/runner/internal/pkg/client"
+	"github.com/hanzoai/runner/internal/pkg/config"
+	"github.com/hanzoai/runner/internal/pkg/labels"
+	"github.com/hanzoai/runner/internal/pkg/metrics"
+	"github.com/hanzoai/runner/internal/pkg/report"
+	"github.com/hanzoai/runner/internal/pkg/ver"
+
+	log "github.com/sirupsen/logrus"
+	forge "hanzo.ai/git/modules/actions/runner"
+)
+
+// Runner runs the pipeline.
+type Runner struct {
+	name string
+
+	cfg *config.Config
+
+	client       client.Client
+	labels       labels.Labels
+	envs         map[string]string
+	cacheHandler *artifactcache.Handler
+
+	runningTasks sync.Map
+	runningCount atomic.Int64
+}
+
+func NewRunner(cfg *config.Config, reg *config.Registration, cli client.Client) *Runner {
+	ls := labels.Labels{}
+	for _, v := range reg.Labels {
+		if l, err := labels.Parse(v); err == nil {
+			ls = append(ls, l)
+		}
+	}
+	envs := make(map[string]string, len(cfg.Runner.Envs))
+	maps.Copy(envs, cfg.Runner.Envs)
+	ApplyDefaultBuildEnv(envs, os.LookupEnv, DefaultReadOnlyCacheDir)
+	var cacheHandler *artifactcache.Handler
+	if cfg.Cache.Enabled == nil || *cfg.Cache.Enabled {
+		if cfg.Cache.ExternalServer != "" {
+			envs["ACTIONS_CACHE_URL"] = cfg.Cache.ExternalServer
+		} else {
+			handler, err := artifactcache.StartHandler(
+				cfg.Cache.Dir,
+				cfg.Cache.Host,
+				cfg.Cache.Port,
+				"",
+				log.StandardLogger().WithField("module", "cache_request"),
+			)
+			if err != nil {
+				log.Errorf("cannot init cache server, it will be disabled: %v", err)
+				// go on
+			} else {
+				cacheHandler = handler
+				envs["ACTIONS_CACHE_URL"] = handler.ExternalURL() + "/"
+			}
+		}
+	}
+
+	// Where a job's artifact steps upload to. actions/upload-artifact@v3 and its
+	// download counterpart concatenate "_apis/pipelines/…" onto ACTIONS_RUNTIME_URL,
+	// so the trailing slash is part of the contract.
+	//
+	// ACTIONS_RESULTS_URL is the v4 protocol's, and only its origin survives:
+	// @actions/artifact v2 reduces the value to a scheme and host and appends its
+	// own "twirp/…" path, so there is nothing to place here.
+	forgeURL := strings.TrimSuffix(cli.Address(), "/")
+	envs["ACTIONS_RUNTIME_URL"] = forgeURL + "/v1/artifact/"
+	envs["ACTIONS_RESULTS_URL"] = forgeURL
+
+	// Set specific environments to distinguish between Hanzo Git and GitHub
+	envs["GIT_ACTIONS"] = "true"
+	envs["GIT_ACTIONS_RUNNER_VERSION"] = ver.Version()
+
+	return &Runner{
+		name:         reg.Name,
+		cfg:          cfg,
+		client:       cli,
+		labels:       ls,
+		envs:         envs,
+		cacheHandler: cacheHandler,
+	}
+}
+
+func (r *Runner) Run(ctx context.Context, task *forge.Task) (deliveryErr error) {
+	if _, ok := r.runningTasks.Load(task.ID); ok {
+		return fmt.Errorf("task %d is already running", task.ID)
+	}
+	r.runningTasks.Store(task.ID, struct{}{})
+	defer r.runningTasks.Delete(task.ID)
+
+	r.runningCount.Add(1)
+
+	start := time.Now()
+
+	ctx, cancel := context.WithTimeout(ctx, r.cfg.Runner.Timeout)
+	defer cancel()
+	reporter := report.NewReporter(ctx, cancel, r.client, task, r.cfg)
+	var runErr error
+	defer func() {
+		r.runningCount.Add(-1)
+
+		lastWords := ""
+		if runErr != nil {
+			lastWords = runErr.Error()
+		}
+		if err := reporter.Close(lastWords); err != nil {
+			deliveryErr = fmt.Errorf("task %d: final report: %w", task.ID, err)
+		}
+
+		metrics.JobDuration.Observe(time.Since(start).Seconds())
+		metrics.JobsTotal.WithLabelValues(metrics.ResultToStatusLabel(reporter.Result())).Inc()
+	}()
+	reporter.RunDaemon()
+	runErr = r.run(ctx, task, reporter)
+
+	return nil
+}
+
+// defaultActionsURLFallback is used when the server sends no actions URL at all.
+// It must never be empty: an empty value produces "https:///actions/checkout",
+// which fails as `http: no Host in request URL`.
+const defaultActionsURLFallback = "https://github.com"
+
+// getDefaultActionsURL resolves where `uses: owner/repo@ref` is fetched from.
+//
+// The value normally arrives in the task context. When it is "https://github.com"
+// and github_mirror is set, the mirror wins.
+//
+// ⛔ The empty case is the one that matters. act concatenates this value, so an
+// empty one builds "https:///actions/checkout" — three slashes, no host — and
+// the job dies before its first step on `http: no Host in request URL`, unless
+// the action happens to already be in this runner's act cache. Which makes a
+// build's outcome depend on which runner claimed it.
+//
+// github_mirror cannot rescue that by itself: it is consulted only when the
+// value is EXACTLY "https://github.com", so an empty one falls straight
+// through. Falling back here keeps the runner correct whatever the forge sends,
+// which is the right place for it — the runner is what builds the URL.
+func (r *Runner) getDefaultActionsURL(task *forge.Task) string {
+	declared := task.Context.ActionsURL
+	if declared == "" {
+		if r.cfg.Runner.GithubMirror != "" {
+			return r.cfg.Runner.GithubMirror
+		}
+		return defaultActionsURLFallback
+	}
+	if declared == defaultActionsURLFallback && r.cfg.Runner.GithubMirror != "" {
+		return r.cfg.Runner.GithubMirror
+	}
+	return declared
+}
+
+func (r *Runner) run(ctx context.Context, task *forge.Task, reporter *report.Reporter) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+
+	reporter.Logf("%s(version:%s) received task %v of job %v, be triggered by event: %s", r.name, ver.Version(), task.ID, task.Context.Job, task.Context.EventName)
+
+	workflow, jobID, err := generateWorkflow(task)
+	if err != nil {
+		return err
+	}
+
+	plan, err := model.CombineWorkflowPlanner(workflow).PlanJob(jobID)
+	if err != nil {
+		return err
+	}
+	job := workflow.GetJob(jobID)
+	reporter.ResetSteps(len(job.Steps))
+
+	gitCtx := &task.Context
+	secrets := index(task.Secrets)
+
+	// act reads the event as a decoded object and writes it back out as the
+	// event file, so the payload is decoded once here and re-encoded below.
+	var event map[string]any
+	if len(gitCtx.Event) > 0 {
+		if err := json.Unmarshal(gitCtx.Event, &event); err != nil {
+			return fmt.Errorf("task %d: event payload: %w", task.ID, err)
+		}
+	}
+
+	log.Infof("task %v repo is %v %v %v", task.ID, gitCtx.Repository,
+		r.getDefaultActionsURL(task),
+		r.client.Address())
+
+	preset := &model.GithubContext{
+		Event:           event,
+		RunID:           gitCtx.RunID,
+		RunNumber:       gitCtx.RunNumber,
+		RunAttempt:      gitCtx.RunAttempt,
+		Actor:           gitCtx.Actor,
+		Repository:      gitCtx.Repository,
+		EventName:       gitCtx.EventName,
+		Sha:             gitCtx.Sha,
+		Ref:             gitCtx.Ref,
+		RefName:         gitCtx.RefName,
+		RefType:         gitCtx.RefType,
+		HeadRef:         gitCtx.HeadRef,
+		BaseRef:         gitCtx.BaseRef,
+		Token:           gitCtx.Token,
+		RepositoryOwner: gitCtx.RepositoryOwner,
+		RetentionDays:   gitCtx.RetentionDays,
+		// The server declares where its API lives. Dropping it here left
+		// APIURL empty, so act fell back to <instance>/api/v1 and every
+		// octokit-based action 404'd on a server that serves it elsewhere.
+		APIURL: gitCtx.APIURL,
+	}
+	if t := secrets["GIT_TOKEN"]; t != "" {
+		preset.Token = t
+	} else if t := secrets["GITHUB_TOKEN"]; t != "" {
+		preset.Token = t
+	}
+
+	runtimeToken := gitCtx.RuntimeToken
+	if runtimeToken == "" {
+		runtimeToken = preset.Token
+	}
+	r.envs["ACTIONS_RUNTIME_TOKEN"] = runtimeToken
+	// Mask the runtime token so it cannot be echoed in user step output; it is
+	// now also the cache server's bearer credential and leaking it would let
+	// any reader of the log impersonate this job against the cache.
+	if runtimeToken != "" {
+		secrets["ACTIONS_RUNTIME_TOKEN"] = runtimeToken
+	}
+
+	// Register this job's runtime token with the local cache server so that
+	// cache requests from the job container can authenticate. The credential
+	// is removed when the task finishes, so a leaked token stops working as
+	// soon as the job ends rather than remaining valid for the runner's
+	// lifetime. Only applies to the embedded cache server; when the operator
+	// points the runner at an external cache via cfg.Cache.ExternalServer, it
+	// is that server's responsibility to authenticate requests.
+	defer r.registerCacheForTask(runtimeToken, preset.Repository, reporter)()
+
+	eventJSON, err := json.Marshal(preset.Event)
+	if err != nil {
+		return err
+	}
+
+	maxLifetime := 3 * time.Hour
+	if deadline, ok := ctx.Deadline(); ok {
+		maxLifetime = time.Until(deadline)
+	}
+
+	workdirParent := strings.TrimLeft(r.cfg.Container.WorkdirParent, "/")
+	if r.cfg.Container.BindWorkdir {
+		// Append the task ID to isolate concurrent jobs from the same repo.
+		workdirParent = fmt.Sprintf("%s/%d", workdirParent, task.ID)
+	}
+	workdir := filepath.FromSlash(fmt.Sprintf("/%s/%s", workdirParent, preset.Repository))
+
+	runnerConfig := &runner.Config{
+		// On Linux, Workdir will be like "/<parent_directory>/<owner>/<repo>"
+		// On Windows, Workdir will be like "\<parent_directory>\<owner>\<repo>"
+		Workdir:        workdir,
+		BindWorkdir:    r.cfg.Container.BindWorkdir,
+		ActionCacheDir: filepath.FromSlash(r.cfg.Host.WorkdirParent),
+
+		ReuseContainers:       false,
+		ForcePull:             r.cfg.Container.ForcePull,
+		ForceRebuild:          r.cfg.Container.ForceRebuild,
+		LogOutput:             true,
+		JSONLogger:            false,
+		Env:                   r.envs,
+		Secrets:               secrets,
+		GitHubInstance:        strings.TrimSuffix(r.client.Address(), "/"),
+		ServerURL:             gitCtx.ServerURL,
+		AutoRemove:            true,
+		NoSkipCheckout:        true,
+		PresetGitHubContext:   preset,
+		EventJSON:             string(eventJSON),
+		ContainerNamePrefix:   fmt.Sprintf("HANZO-ACTIONS-TASK-%d", task.ID),
+		ContainerMaxLifetime:  maxLifetime,
+		ContainerNetworkMode:  r.cfg.Container.Network,
+		ContainerOptions:      r.cfg.Container.Options,
+		ContainerDaemonSocket: r.cfg.Container.DockerHost,
+		Privileged:            r.cfg.Container.Privileged,
+		DefaultActionInstance: r.getDefaultActionsURL(task),
+		PlatformPicker:        r.labels.PickPlatform,
+		Vars:                  index(task.Vars),
+		ValidVolumes:          r.cfg.Container.ValidVolumes,
+		InsecureSkipTLS:       r.cfg.Runner.Insecure,
+	}
+
+	rr, err := runner.New(runnerConfig)
+	if err != nil {
+		return err
+	}
+	executor := rr.NewPlanExecutor(plan)
+
+	reporter.Logf("workflow prepared")
+
+	// add logger recorders
+	ctx = common.WithLoggerHook(ctx, reporter)
+
+	if !log.IsLevelEnabled(log.DebugLevel) {
+		ctx = runner.WithJobLoggerFactory(ctx, NullLogger{})
+	}
+
+	execErr := executor(ctx)
+	reporter.SetOutputs(job.Outputs)
+
+	if r.cfg.Container.BindWorkdir {
+		// Remove the entire task-specific directory (e.g. /workspace/<task_id>).
+		taskDir := filepath.FromSlash("/" + workdirParent)
+		if err := os.RemoveAll(taskDir); err != nil {
+			log.Warnf("failed to clean up workspace %s: %v", taskDir, err)
+		}
+	}
+
+	return execErr
+}
+
+// registerCacheForTask tells the cache server to accept requests authenticated
+// with the given runtime token for the duration of this task. Returns a
+// function the caller must invoke (typically via defer) to revoke the
+// credential when the task finishes.
+//
+// Three modes:
+//   - Embedded handler: register in-process via RegisterJob.
+//   - external_server + external_secret: POST to the remote server's
+//     /_internal/register, defer a POST to /_internal/revoke. This is what
+//     enables full per-job auth and repo scoping over the network.
+//   - external_server alone (no secret): no-op revoker. The remote server is
+//     in legacy openMode and ignores the runtime token; trust is at the
+//     network layer.
+//
+// Safe with an empty token (older servers did not issue one).
+func (r *Runner) registerCacheForTask(token, repo string, reporter *report.Reporter) func() {
+	if token == "" {
+		return func() {}
+	}
+	if r.cacheHandler != nil {
+		return r.cacheHandler.RegisterJob(token, repo)
+	}
+	if r.cfg.Cache.ExternalServer != "" && r.cfg.Cache.ExternalSecret != "" {
+		return r.registerExternalCacheJob(token, repo, reporter)
+	}
+	return func() {}
+}
+
+// registerExternalCacheJob POSTs to the remote cache-server's control-plane.
+// Failures are logged but not fatal: if registration fails, the cache will
+// 401 the job's requests — better than failing the whole task for a cache
+// outage. The warning is mirrored to the job log so users can see why their
+// cache calls 401, instead of having to read the runner daemon's stderr.
+func (r *Runner) registerExternalCacheJob(token, repo string, reporter *report.Reporter) func() {
+	base := strings.TrimRight(r.cfg.Cache.ExternalServer, "/")
+	if err := postInternalCache(base+"/_internal/register", r.cfg.Cache.ExternalSecret,
+		map[string]string{"token": token, "repo": repo}); err != nil {
+		log.Warnf("cache external_server register failed (%s): %v", base, err)
+		if reporter != nil {
+			reporter.Logf("::warning::cache external_server register failed (%s): %v — cache requests from this job will be unauthenticated and likely return 401", base, err)
+		}
+	}
+	return func() {
+		if err := postInternalCache(base+"/_internal/revoke", r.cfg.Cache.ExternalSecret,
+			map[string]string{"token": token}); err != nil {
+			log.Warnf("cache external_server revoke failed (%s): %v", base, err)
+			if reporter != nil {
+				reporter.Logf("::warning::cache external_server revoke failed (%s): %v", base, err)
+			}
+		}
+	}
+}
+
+func postInternalCache(url, secret string, body map[string]string) error {
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(buf))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+secret)
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (r *Runner) RunningCount() int64 {
+	return r.runningCount.Load()
+}
+
+func (r *Runner) Declare(ctx context.Context, labels []string) (*forge.DeclareOut, error) {
+	return r.client.Declare(ctx, &forge.DeclareIn{
+		Version: ver.Version(),
+		Labels:  labels,
+	})
+}
+
+// index reads a list of name/value pairs as the map act takes. The wire carries
+// a list because a map cannot cross the plane; act wants lookups, so the
+// conversion happens once, here, at the boundary between the two.
+func index(pairs []forge.Pair) map[string]string {
+	out := make(map[string]string, len(pairs))
+	for _, p := range pairs {
+		out[p.Name] = p.Value
+	}
+	return out
+}

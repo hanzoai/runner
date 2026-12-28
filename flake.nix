@@ -60,7 +60,21 @@
             cargo
             kubectl
             skopeo
-          ]) ++ lib.optional (pkgs ? uv) pkgs.uv;
+            unzip
+            zip
+            rsync
+          ])
+          ++ lib.optional (pkgs ? uv) pkgs.uv
+          ++ lib.optional (pkgs ? yq-go) pkgs.yq-go
+          ++ lib.optional (pkgs ? pnpm) pkgs.pnpm
+          ++ lib.optional (pkgs ? yarn) pkgs.yarn
+          ++ lib.optional (pkgs ? bun) pkgs.bun
+          ++ lib.optional (pkgs ? clang) pkgs.clang
+          ++ lib.optional (pkgs ? lld) pkgs.lld
+          ++ lib.optional (pkgs ? openssl) pkgs.openssl
+          ++ lib.optional (pkgs ? openssl && pkgs.openssl ? dev) pkgs.openssl.dev
+          ++ lib.optional (pkgs ? sqlite) pkgs.sqlite
+          ++ lib.optional (pkgs ? sqlite && pkgs.sqlite ? dev) pkgs.sqlite.dev;
 
           hanzoRunnerInit = runCommand "hanzo-runner-init" { } ''
             mkdir -p "$out/bin" "$out/usr/local/bin"
