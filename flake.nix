@@ -55,6 +55,10 @@
             go
             gcc
             gnumake
+            cmake
+            perl
+            (lib.lowPrio clang)
+            (lib.getLib llvmPackages.libclang)
             pkg-config
             rustc
             cargo
@@ -69,7 +73,7 @@
           ++ lib.optional (pkgs ? pnpm) pkgs.pnpm
           ++ lib.optional (pkgs ? yarn) pkgs.yarn
           ++ lib.optional (pkgs ? bun) pkgs.bun
-          ++ lib.optional (pkgs ? clang) pkgs.clang
+
           ++ lib.optional (pkgs ? lld) pkgs.lld
           ++ lib.optional (pkgs ? openssl) pkgs.openssl
           ++ lib.optional (pkgs ? openssl && pkgs.openssl ? dev) pkgs.openssl.dev
@@ -176,6 +180,13 @@ EOF
               ociRegistriesConfig
             ];
             pathsToLink = [ "/bin" "/usr" "/lib" "/share" "/etc" "/include" ];
+            # Cargo uses CMake for boring-sys and libclang for bindgen on both architectures.
+            postBuild = ''
+              "$out/bin/cmake" --version
+              "$out/bin/perl" -e 'exit 0'
+              test -x "$out/bin/clang"
+              test -r "$out/lib/libclang.so"
+            '';
           };
 
           runnerImage = dockerTools.buildLayeredImage {

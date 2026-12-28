@@ -103,7 +103,7 @@ if [ "${1:-}" = "register" ]; then
   printf '{"uuid":"u-1"}\n' > .runner
   exit 0
 fi
-printf 'SUB=%s ARGS=%s BROKER=%s LABELS=%s GOFLAGS=%s JOBS=%s\n' "${1:-}" "$*" "${HANZO_RUNNER_BROKER:-}" "${RUNNER_LABELS:-}" "${GOFLAGS:-}" "${CARGO_BUILD_JOBS:-}" > "${MOCK_OUT:?}"
+printf 'SUB=%s ARGS=%s BROKER=%s LABELS=%s GOFLAGS=%s JOBS=%s CMAKE=%s CLANG=%s\n' "${1:-}" "$*" "${HANZO_RUNNER_BROKER:-}" "${RUNNER_LABELS:-}" "${GOFLAGS:-}" "${CARGO_BUILD_JOBS:-}" "${CMAKE_BUILD_PARALLEL_LEVEL:-}" "${LIBCLANG_PATH:-}" > "${MOCK_OUT:?}"
 exit 0
 MOCK
 chmod 0755 "$rtmp/bin/runner"
@@ -143,6 +143,7 @@ grep -Fq "BROKER=https://broker.zt" "$rtmp/ci.out" || fail "CI broker did not ma
 grep -Fq "LABELS=hanzo-build-linux-amd64:host,ubuntu-latest:host" "$rtmp/ci.out" || fail "CI :host label normalization failed"
 grep -Fq -- "--once" "$rtmp/ci.out" || fail "CI ephemeral --once flag missing"
 grep -Fq "GOFLAGS=-p=2 JOBS=2" "$rtmp/ci.out" || fail "bounded GOFLAGS/CARGO_BUILD_JOBS defaults missing"
+grep -Fq "CMAKE=2 CLANG=/lib" "$rtmp/ci.out" || fail "native Cargo build settings missing"
 echo "ok: CI runner auto-detection and :host native VM execution verified"
 
 # Broker UDS path allows Go inotify waitForBroker to await sidecar socket bind (no pre-register sleep loop)

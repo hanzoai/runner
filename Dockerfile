@@ -53,6 +53,7 @@ RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
     ln -sf /bin/bash /rootfs/bin/sh; \
     cp runner.version /rootfs/etc/runner-version; \
     export PATH="$env_path/bin:$PATH" \
+           LIBCLANG_PATH="$env_path/lib" \
            SSL_CERT_FILE="$env_path/etc/ssl/certs/ca-bundle.crt" \
            GIT_SSL_CAINFO="$env_path/etc/ssl/certs/ca-bundle.crt" \
            CGO_ENABLED=0 \

@@ -25,6 +25,8 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
 - **Bounded Compiler Concurrency & Shared `/cache`**:
   - Defaults `GOFLAGS=-p=2` and `CARGO_BUILD_JOBS=2` when unset so guest RSS
     stays bounded inside right-sized `1–3 GiB` microVMs.
+  - The pinned image provides CMake, Perl and libclang for Rust native dependencies.
+    CMake inherits Cargo's job limit unless the job supplies a tighter limit.
   - Auto-detects mounted read-only `/cache` (`GOMODCACHE=/cache/gomod`,
     `PNPM_STORE_PATH=/cache/pnpm`).
 - **Workloads, One Image (`/bin/hanzo-runner-init` under `tini`)**:
