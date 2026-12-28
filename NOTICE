@@ -1,0 +1,8 @@
+runner
+
+Derived from act_runner (https://gitea.com/gitea/act_runner),
+Copyright (c) 2022 The Gitea Authors, under the MIT license in LICENSE.
+internal/app/cmd/exec.go also derives from act (https://github.com/nektos/act),
+Copyright 2019 nektos, under the MIT license.
+
+Changes and additions Copyright (c) 2026 Hanzo AI, Inc., under the same license.

@@ -42,6 +42,8 @@ export RUNNER_TOOL_CACHE="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"
 export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/lib/pkgconfig:/share/pkgconfig}"
 export GOFLAGS="${GOFLAGS:--p=2}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$CARGO_BUILD_JOBS}"
+export LIBCLANG_PATH="${LIBCLANG_PATH:-/lib}"
 
 if [ -d /cache/gomod ]; then
   export GOMODCACHE="${GOMODCACHE:-/cache/gomod}"

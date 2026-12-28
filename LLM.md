@@ -14,6 +14,9 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
   zero-Docker native VM `:host` executor) and `hanzoai/cli` (`hanzo`). Zero
   vendored directories and zero unverified binary downloads.
 - **Pure-PQ ZAP & Native `.zt` Only**:
+  - Build steps mount `scripts/gitconfig` read-only. Git reads the existing
+    build secret on demand for the two Hanzo origins without logging it or
+    persisting it in a URL or image layer.
   - Credential custody stays isolated in `runner broker` over
     `zap+unix:///run/hanzo-broker/broker.sock` (`HANZO_RUNNER_BROKER`).
   - Native pure-Go OCI Distribution v2 image/index packer & pusher
@@ -25,6 +28,8 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
 - **Bounded Compiler Concurrency & Shared `/cache`**:
   - Defaults `GOFLAGS=-p=2` and `CARGO_BUILD_JOBS=2` when unset so guest RSS
     stays bounded inside right-sized `1–3 GiB` microVMs.
+  - The pinned image provides CMake, Perl and libclang for Rust native dependencies.
+    CMake inherits Cargo's job limit unless the job supplies a tighter limit.
   - Auto-detects mounted read-only `/cache` (`GOMODCACHE=/cache/gomod`,
     `PNPM_STORE_PATH=/cache/pnpm`).
 - **Workloads, One Image (`/bin/hanzo-runner-init` under `tini`)**:
@@ -52,4 +57,4 @@ go test -count=1 ./...
 
 ## License
 
-Dual-licensed `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`) per HIP-0137.
+MIT. Derived from act_runner: `LICENSE` is its licence and `NOTICE` names what came from where.

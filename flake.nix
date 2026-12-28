@@ -55,9 +55,14 @@
             go
             gcc
             gnumake
+            cmake
+            perl
+            (lib.lowPrio clang)
+            (lib.getLib llvmPackages.libclang)
             pkg-config
-            rustc
-            cargo
+            (rustPackages_1_89.rustc or rustc)
+            (rustPackages_1_89.cargo or cargo)
+            stdenv.cc.libc
             kubectl
             skopeo
             unzip
@@ -69,7 +74,7 @@
           ++ lib.optional (pkgs ? pnpm) pkgs.pnpm
           ++ lib.optional (pkgs ? yarn) pkgs.yarn
           ++ lib.optional (pkgs ? bun) pkgs.bun
-          ++ lib.optional (pkgs ? clang) pkgs.clang
+
           ++ lib.optional (pkgs ? lld) pkgs.lld
           ++ lib.optional (pkgs ? openssl) pkgs.openssl
           ++ lib.optional (pkgs ? openssl && pkgs.openssl ? dev) pkgs.openssl.dev
@@ -175,7 +180,15 @@ EOF
               caCertificates
               ociRegistriesConfig
             ];
+            ignoreCollisions = true;
             pathsToLink = [ "/bin" "/usr" "/lib" "/share" "/etc" "/include" ];
+            # Cargo uses CMake for boring-sys and libclang for bindgen on both architectures.
+            postBuild = ''
+              "$out/bin/cmake" --version
+              "$out/bin/perl" -e 'exit 0'
+              test -x "$out/bin/clang"
+              test -r "$out/lib/libclang.so"
+            '';
           };
 
           runnerImage = dockerTools.buildLayeredImage {
@@ -202,7 +215,13 @@ EOF
               WorkingDir = work;
               User = "${uid}:${gid}";
               Env = [
-                "PATH=${home}/.local/bin:/usr/local/bin:/bin"
+                "PATH=${home}/.local/bin:/usr/local/go/bin:/usr/local/bin:/bin"
+                "GOTOOLCHAIN=auto"
+                "PKG_CONFIG_PATH=/lib/pkgconfig:/share/pkgconfig"
+                "GOFLAGS=-p=2"
+                "CARGO_BUILD_JOBS=2"
+                "CMAKE_BUILD_PARALLEL_LEVEL=2"
+                "LIBCLANG_PATH=/lib"
                 "HOME=${home}"
                 "HANZO_WORK_DIR=${work}"
                 "HANZO_DATA_DIR=${dataDir}"
