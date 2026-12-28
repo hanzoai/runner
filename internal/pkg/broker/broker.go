@@ -645,6 +645,7 @@ func dialUpstream(u *url.URL, pqDir string) (*zip.Conn, error) {
 	zip.RegisterTransport(upstreamScheme, zip.Transport{Dial: func(addr string) zip.Client {
 		return &upstreamWire{HostClient: &fasthttp.HostClient{
 			Addr:                   defaultPort(addr, secure),
+			DialTimeout:            dialDuringFailover,
 			IsTLS:                  secure,
 			TLSConfig:              tlsCfg,
 			DisablePathNormalizing: true,
