@@ -1,9 +1,16 @@
-# Hanzo CI/CD for hanzoai/runner: .github/workflows/cicd.yml imports hanzoai/ci,
-# which reads this file. The build door builds each image, one BuildKit Job
-# per platform.
+# Canonical CI/CD for hanzoai/runner — Unified Native Hanzo OS Runner for hanzo-vm.
+# Powers CI (hanzo-ci), CD/GitOps (hanzo-cd / hanzo-build), and Agentic Coding
+# (/v1/dev, /v1/agent) from one sovereign, reproducible Hanzo OS Nix closure.
+version: "runner.version:cat runner.version"
+
 images:
   - name: runner
     context: .
     dockerfile: Dockerfile
-    repo: ghcr.io/hanzoai/runner
-    platforms: [linux/amd64]
+    repo: oci.hanzo.ai/hanzoai/runner
+    platforms: [linux/amd64, linux/arm64]
+
+test:
+  - name: unified native hanzo-os runner supply-chain and entrypoint invariants
+    run: |
+      sh scripts/test-runner.sh
