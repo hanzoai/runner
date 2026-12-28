@@ -43,6 +43,8 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
 
 ## Validation
 
+Run the entrypoint checks with an isolated guest environment. Each broker needs its own registration directory so a previous case cannot skip registration.
+
 ```sh
 sh scripts/test-runner.sh
 go test -count=1 ./...
