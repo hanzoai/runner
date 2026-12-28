@@ -14,6 +14,9 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
   zero-Docker native VM `:host` executor) and `hanzoai/cli` (`hanzo`). Zero
   vendored directories and zero unverified binary downloads.
 - **Pure-PQ ZAP & Native `.zt` Only**:
+  - Build steps mount `scripts/gitconfig` read-only. Git reads the existing
+    build secret on demand for the two Hanzo origins without logging it or
+    persisting it in a URL or image layer.
   - Credential custody stays isolated in `runner broker` over
     `zap+unix:///run/hanzo-broker/broker.sock` (`HANZO_RUNNER_BROKER`).
   - Native pure-Go OCI Distribution v2 image/index packer & pusher

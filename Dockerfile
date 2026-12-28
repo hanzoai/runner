@@ -24,26 +24,20 @@ ENV GIT_TERMINAL_PROMPT=0 \
     GONOSUMDB="github.com/hanzoai/*,hanzo.ai/*,github.com/zap-proto/*,zap-proto.io/*"
 COPY go.mod go.sum ./
 RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
-    set -eux; \
-    if [ -s /run/secrets/GIT_AUTH_TOKEN ]; then \
-      tok="$(cat /run/secrets/GIT_AUTH_TOKEN)"; \
-      git config --global "url.https://oauth2:${tok}@factory.hanzo.ai/.insteadOf" "https://factory.hanzo.ai/"; \
-      git config --global "url.https://oauth2:${tok}@git.hanzo.ai/.insteadOf" "https://git.hanzo.ai/"; \
-    fi; \
+    --mount=type=bind,source=scripts/gitconfig,target=/run/hanzo.gitconfig \
+    set -eu; \
+    export GIT_CONFIG_GLOBAL=/run/hanzo.gitconfig; \
     go mod download
 COPY main.go ./
 COPY internal ./internal
 RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
-    set -eux; \
-    if [ -s /run/secrets/GIT_AUTH_TOKEN ]; then \
-      tok="$(cat /run/secrets/GIT_AUTH_TOKEN)"; \
-      git config --global "url.https://oauth2:${tok}@factory.hanzo.ai/.insteadOf" "https://factory.hanzo.ai/"; \
-      git config --global "url.https://oauth2:${tok}@git.hanzo.ai/.insteadOf" "https://git.hanzo.ai/"; \
-    fi; \
+    --mount=type=bind,source=scripts/gitconfig,target=/run/hanzo.gitconfig \
+    set -eu; \
+    export GIT_CONFIG_GLOBAL=/run/hanzo.gitconfig; \
     go build -trimpath -ldflags="-s -w" -o /out/runner .; \
     git clone --depth 1 --branch "${SPA_REF}" "${SPA_REPO}" /tmp/spa; \
     (cd /tmp/spa && GOWORK=off go build -trimpath -ldflags="-s -w -X main.version=${SPA_VERSION}" -o /out/spa .); \
-    rm -rf /tmp/spa /root/.gitconfig
+    rm -rf /tmp/spa
 
 FROM nixos/nix:2.28.5 AS nix-builder
 
@@ -60,7 +54,9 @@ COPY --from=go-builder /usr/local/go /tmp/out/go
 # Materialize the reproducible Hanzo OS Runner Nix environment + full store closure,
 # install first-party runner/spa and Go 1.27.1, and compile first-party hanzo CLI.
 RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
-    set -eux; \
+    --mount=type=bind,source=scripts/gitconfig,target=/run/hanzo.gitconfig \
+    set -eu; \
+    export GIT_CONFIG_GLOBAL=/run/hanzo.gitconfig; \
     printf 'experimental-features = nix-command flakes\nfilter-syscalls = false\n' >> /etc/nix/nix.conf; \
     nix build --no-link --print-out-paths .#runnerEnv > /tmp/env-path; \
     env_path="$(cat /tmp/env-path)"; \
@@ -110,16 +106,11 @@ RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
            GIT_SSL_CAINFO="$env_path/etc/ssl/certs/ca-bundle.crt" \
            CARGO_BUILD_JOBS=2 \
            CMAKE_BUILD_PARALLEL_LEVEL=2; \
-    if [ -s /run/secrets/GIT_AUTH_TOKEN ]; then \
-      tok="$(cat /run/secrets/GIT_AUTH_TOKEN)"; \
-      git config --global "url.https://oauth2:${tok}@factory.hanzo.ai/.insteadOf" "https://factory.hanzo.ai/"; \
-      git config --global "url.https://oauth2:${tok}@git.hanzo.ai/.insteadOf" "https://git.hanzo.ai/"; \
-    fi; \
     git clone --depth 1 --branch "${HANZO_CLI_REF}" "${HANZO_CLI_REPO}" /tmp/hanzo-cli; \
     (cd /tmp/hanzo-cli && cargo build --release --bin hanzo && install -m 0755 target/release/hanzo /rootfs/bin/hanzo); \
     ln -sf /bin/hanzo /rootfs/usr/local/bin/hanzo; \
     ln -sf /opt/hostedtoolcache /rootfs/home/sandbox/.cache/act/tool_cache; \
-    rm -rf /tmp/hanzo-cli /tmp/out /root/.gitconfig; \
+    rm -rf /tmp/hanzo-cli /tmp/out; \
     chmod 1777 /rootfs/tmp /rootfs/var/tmp /rootfs/work /rootfs/data /rootfs/run/hanzo-broker; \
     chown -R 1000:1000 /rootfs/opt/hostedtoolcache /rootfs/work /rootfs/data /rootfs/home/sandbox
 

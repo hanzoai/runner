@@ -1,0 +1,7 @@
+# Git requests a password only for these Hanzo origins. Nothing persists on store.
+[credential "https://factory.hanzo.ai"]
+	helper = hanzo-build
+[credential "https://git.hanzo.ai"]
+	helper = hanzo-build
+[alias]
+	credential-hanzo-build = "!f() { if test \"$1\" = get && test -s /run/secrets/GIT_AUTH_TOKEN; then printf 'username=oauth2\\npassword='; cat /run/secrets/GIT_AUTH_TOKEN; printf '\\n'; fi; }; f"
