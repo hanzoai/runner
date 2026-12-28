@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 
 	"github.com/hanzoai/runner/internal/pkg/config"
 )
@@ -58,7 +58,7 @@ func TestGetDefaultActionsURL(t *testing.T) {
 			r := &Runner{cfg: &config.Config{}}
 			r.cfg.Runner.GithubMirror = tc.mirror
 
-			task := &forge.Task{Context: forge.Context{ActionsURL: tc.url}}
+			task := &factory.Task{Context: factory.Context{ActionsURL: tc.url}}
 			got := r.getDefaultActionsURL(task)
 
 			assert.Equal(t, tc.want, got)

@@ -13,7 +13,7 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 )
 
 func TestFinalReportAfterCancellation(t *testing.T) {
@@ -33,22 +33,22 @@ func TestFinalReportAfterCancellation(t *testing.T) {
 			client := mocks.NewClient(t)
 			var logCtx context.Context
 			logCall := client.On("Log", mock.Anything, mock.Anything).Return(
-				func(ctx context.Context, in *forge.LogIn) (*forge.LogOut, error) {
+				func(ctx context.Context, in *factory.LogIn) (*factory.LogOut, error) {
 					require.True(t, in.Last)
 					require.NoError(t, ctx.Err())
 					_, bounded := ctx.Deadline()
 					require.True(t, bounded)
 					logCtx = ctx
-					return &forge.LogOut{Ack: in.Index + int64(len(in.Lines))}, tt.log
+					return &factory.LogOut{Ack: in.Index + int64(len(in.Lines))}, tt.log
 				}).Once()
 			stateCall := client.On("State", mock.Anything, mock.Anything).Return(
-				func(ctx context.Context, in *forge.StateIn) (*forge.StateOut, error) {
+				func(ctx context.Context, in *factory.StateIn) (*factory.StateOut, error) {
 					require.ErrorIs(t, logCtx.Err(), context.Canceled)
 					require.NoError(t, ctx.Err())
 					_, bounded := ctx.Deadline()
 					require.True(t, bounded)
-					require.Equal(t, forge.Failure, in.State.Result)
-					return &forge.StateOut{}, tt.state
+					require.Equal(t, factory.Failure, in.State.Result)
+					return &factory.StateOut{}, tt.state
 				}).Once()
 			mock.InOrder(logCall, stateCall)
 
@@ -57,7 +57,7 @@ func TestFinalReportAfterCancellation(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			runner := Runner{cfg: cfg, client: client}
-			err = runner.Run(ctx, &forge.Task{ID: 7, Workflow: []byte("jobs: [")})
+			err = runner.Run(ctx, &factory.Task{ID: 7, Workflow: []byte("jobs: [")})
 			if tt.log == nil && tt.state == nil {
 				require.NoError(t, err)
 			}

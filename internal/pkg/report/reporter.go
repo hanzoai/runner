@@ -19,7 +19,7 @@ import (
 	"github.com/hanzoai/runner/internal/pkg/metrics"
 
 	log "github.com/sirupsen/logrus"
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 )
 
 type Reporter struct {
@@ -31,7 +31,7 @@ type Reporter struct {
 	clientM sync.Mutex
 
 	logOffset   int
-	logLines    []forge.Line
+	logLines    []factory.Line
 	logReplacer *strings.Replacer
 	oldnew      []string
 
@@ -40,7 +40,7 @@ type Reporter struct {
 	// so the gauge skips no-op Set calls when the buffer size is unchanged.
 	lastLogBufferRows int
 
-	state        *forge.State
+	state        *factory.State
 	stateChanged bool
 	stateMu      sync.RWMutex
 	outputs      sync.Map
@@ -64,7 +64,7 @@ type Reporter struct {
 	stopCommandEndToken string
 }
 
-func NewReporter(ctx context.Context, cancel context.CancelFunc, client client.Client, task *forge.Task, cfg *config.Config) *Reporter {
+func NewReporter(ctx context.Context, cancel context.CancelFunc, client client.Client, task *factory.Task, cfg *config.Config) *Reporter {
 	var oldnew []string
 	for _, v := range []string{task.Context.Token, task.Context.RuntimeToken} {
 		if v != "" {
@@ -91,7 +91,7 @@ func NewReporter(ctx context.Context, cancel context.CancelFunc, client client.C
 		deliveryTimeout:     cfg.Runner.FetchTimeout,
 		logNotify:           make(chan struct{}, 1),
 		stateNotify:         make(chan struct{}, 1),
-		state:               &forge.State{ID: task.ID},
+		state:               &factory.State{ID: task.ID},
 		daemon:              make(chan struct{}),
 	}
 
@@ -101,7 +101,7 @@ func NewReporter(ctx context.Context, cancel context.CancelFunc, client client.C
 }
 
 // Result returns the final job result. Safe to call after Close() returns.
-func (r *Reporter) Result() forge.Result {
+func (r *Reporter) Result() factory.Result {
 	r.stateMu.RLock()
 	defer r.stateMu.RUnlock()
 	return r.state.Result
@@ -111,7 +111,7 @@ func (r *Reporter) ResetSteps(l int) {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
 	for i := range l {
-		r.state.Steps = append(r.state.Steps, forge.Step{ID: int64(i)})
+		r.state.Steps = append(r.state.Steps, factory.Step{ID: int64(i)})
 	}
 }
 
@@ -182,12 +182,12 @@ func (r *Reporter) Fire(entry *log.Entry) error {
 				r.state.Result = jobResult
 				r.state.Stopped = timestamp
 				for i := range r.state.Steps {
-					if r.state.Steps[i].Result != forge.Pending {
+					if r.state.Steps[i].Result != factory.Pending {
 						continue
 					}
-					r.state.Steps[i].Result = forge.Cancelled
-					if jobResult == forge.Skipped {
-						r.state.Steps[i].Result = forge.Skipped
+					r.state.Steps[i].Result = factory.Cancelled
+					if jobResult == factory.Skipped {
+						r.state.Steps[i].Result = factory.Skipped
 					}
 				}
 				urgentState = true
@@ -202,7 +202,7 @@ func (r *Reporter) Fire(entry *log.Entry) error {
 		return nil
 	}
 
-	var step *forge.Step
+	var step *factory.Step
 	if v, ok := entry.Data["stepNumber"]; ok {
 		if v, ok := v.(int); ok && len(r.state.Steps) > v {
 			step = &r.state.Steps[v]
@@ -315,7 +315,7 @@ func (r *Reporter) Logf(format string, a ...any) {
 
 func (r *Reporter) logf(format string, a ...any) {
 	if !r.duringSteps() {
-		r.logLines = append(r.logLines, forge.Line{
+		r.logLines = append(r.logLines, factory.Line{
 			Time:    time.Now().UnixNano(),
 			Content: fmt.Sprintf(format, a...),
 		})
@@ -346,23 +346,23 @@ func (r *Reporter) SetOutputs(outputs map[string]string) {
 func (r *Reporter) Close(lastWords string) error {
 	r.stateMu.Lock()
 	r.closed = true
-	if r.state.Result == forge.Pending {
+	if r.state.Result == factory.Pending {
 		if lastWords == "" {
 			lastWords = "Early termination"
 		}
 		for i := range r.state.Steps {
-			if r.state.Steps[i].Result == forge.Pending {
-				r.state.Steps[i].Result = forge.Cancelled
+			if r.state.Steps[i].Result == factory.Pending {
+				r.state.Steps[i].Result = factory.Cancelled
 			}
 		}
-		r.state.Result = forge.Failure
-		r.logLines = append(r.logLines, forge.Line{
+		r.state.Result = factory.Failure
+		r.logLines = append(r.logLines, factory.Line{
 			Time:    time.Now().UnixNano(),
 			Content: lastWords,
 		})
 		r.state.Stopped = time.Now().UnixNano()
 	} else if lastWords != "" {
-		r.logLines = append(r.logLines, forge.Line{
+		r.logLines = append(r.logLines, factory.Line{
 			Time:    time.Now().UnixNano(),
 			Content: lastWords,
 		})
@@ -408,7 +408,7 @@ func (r *Reporter) ReportLog(last bool) error {
 	start := time.Now()
 	ctx, cancel := r.deliveryContext(last)
 	defer cancel()
-	out, err := r.client.Log(ctx, &forge.LogIn{
+	out, err := r.client.Log(ctx, &factory.LogIn{
 		Task:  r.state.ID,
 		Index: int64(r.logOffset),
 		Lines: lines,
@@ -452,11 +452,11 @@ func (r *Reporter) ReportState(reportResult bool) error {
 	defer r.clientM.Unlock()
 
 	// The outputs still to send, gathered once. A key whose value is no longer a
-	// string is one the forge has already stored.
-	var outputs []forge.Pair
+	// string is one Hanzo Factory has already stored.
+	var outputs []factory.Pair
 	r.outputs.Range(func(k, v any) bool {
 		if val, ok := v.(string); ok {
-			outputs = append(outputs, forge.Pair{Name: k.(string), Value: val})
+			outputs = append(outputs, factory.Pair{Name: k.(string), Value: val})
 		}
 		return true
 	})
@@ -480,13 +480,13 @@ func (r *Reporter) ReportState(reportResult bool) error {
 	r.stateMu.Unlock()
 
 	if !reportResult {
-		state.Result = forge.Pending
+		state.Result = factory.Pending
 	}
 
 	start := time.Now()
 	ctx, cancel := r.deliveryContext(reportResult)
 	defer cancel()
-	out, err := r.client.State(ctx, &forge.StateIn{
+	out, err := r.client.State(ctx, &factory.StateIn{
 		State:   state,
 		Outputs: outputs,
 	})
@@ -506,7 +506,7 @@ func (r *Reporter) ReportState(reportResult bool) error {
 		r.outputs.Store(k, struct{}{})
 	}
 
-	if out.State.Result == forge.Cancelled {
+	if out.State.Result == factory.Cancelled {
 		r.cancel()
 	}
 
@@ -527,22 +527,22 @@ func (r *Reporter) ReportState(reportResult bool) error {
 func (r *Reporter) duringSteps() bool {
 	if steps := r.state.Steps; len(steps) == 0 {
 		return false
-	} else if first := steps[0]; first.Result == forge.Pending && first.LogLength == 0 {
+	} else if first := steps[0]; first.Result == factory.Pending && first.LogLength == 0 {
 		return false
-	} else if last := steps[len(steps)-1]; last.Result != forge.Pending {
+	} else if last := steps[len(steps)-1]; last.Result != factory.Pending {
 		return false
 	}
 	return true
 }
 
-var stringToResult = map[string]forge.Result{
-	"success":   forge.Success,
-	"failure":   forge.Failure,
-	"skipped":   forge.Skipped,
-	"cancelled": forge.Cancelled,
+var stringToResult = map[string]factory.Result{
+	"success":   factory.Success,
+	"failure":   factory.Failure,
+	"skipped":   factory.Skipped,
+	"cancelled": factory.Cancelled,
 }
 
-func (r *Reporter) parseResult(result any) (forge.Result, bool) {
+func (r *Reporter) parseResult(result any) (factory.Result, bool) {
 	str := ""
 	if v, ok := result.(string); ok { // for jobResult
 		str = v
@@ -600,7 +600,7 @@ func (r *Reporter) handleCommand(originalContent, command, value string) *string
 // parseLine renders one log entry as a line to send. It reports false for an
 // entry that carried a workflow command and no output of its own: there is
 // nothing to show, and a zero Line would print a blank line.
-func (r *Reporter) parseLine(entry *log.Entry) (forge.Line, bool) {
+func (r *Reporter) parseLine(entry *log.Entry) (factory.Line, bool) {
 	content := strings.TrimRightFunc(entry.Message, func(r rune) bool { return r == '\r' || r == '\n' })
 
 	matches := cmdRegex.FindStringSubmatch(content)
@@ -608,13 +608,13 @@ func (r *Reporter) parseLine(entry *log.Entry) (forge.Line, bool) {
 		if output := r.handleCommand(content, matches[1], matches[3]); output != nil {
 			content = *output
 		} else {
-			return forge.Line{}, false
+			return factory.Line{}, false
 		}
 	}
 
 	content = r.logReplacer.Replace(content)
 
-	return forge.Line{
+	return factory.Line{
 		Time:    entry.Time.UnixNano(),
 		Content: strings.ToValidUTF8(content, "?"),
 	}, true

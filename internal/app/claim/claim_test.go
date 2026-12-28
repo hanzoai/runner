@@ -15,30 +15,30 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 )
 
 func TestRunOnce(t *testing.T) {
-	task := &forge.Task{ID: 42}
+	task := &factory.Task{ID: 42}
 	reportErr := errors.New("final report failed")
 	for _, tc := range []struct {
 		name     string
-		out      *forge.TaskOut
+		out      *factory.TaskOut
 		claimErr error
 		runErr   error
 		runs     int
 	}{
-		{"assigned", &forge.TaskOut{Task: task}, nil, nil, 1},
-		{"empty", &forge.TaskOut{}, nil, nil, 0},
+		{"assigned", &factory.TaskOut{Task: task}, nil, nil, 1},
+		{"empty", &factory.TaskOut{}, nil, nil, 0},
 		{"nil", nil, nil, nil, 0},
 		{"timeout", nil, context.DeadlineExceeded, nil, 0},
-		{"report failed", &forge.TaskOut{Task: task}, nil, reportErr, 1},
+		{"report failed", &factory.TaskOut{Task: task}, nil, reportErr, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cli := mocks.NewClient(t)
-			cli.On("Task", mock.Anything, &forge.TaskIn{}).Return(tc.out, tc.claimErr).Once()
+			cli.On("Task", mock.Anything, &factory.TaskIn{}).Return(tc.out, tc.claimErr).Once()
 			runs := 0
-			err := Run(t.Context(), cli, func(_ context.Context, got *forge.Task) error {
+			err := Run(t.Context(), cli, func(_ context.Context, got *factory.Task) error {
 				runs++
 				require.Same(t, task, got)
 				return tc.runErr
@@ -57,8 +57,8 @@ func TestCancelClaim(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	cli := mocks.NewClient(t)
-	cli.On("Task", mock.Anything, &forge.TaskIn{}).Return(
-		func(request context.Context, _ *forge.TaskIn) (*forge.TaskOut, error) {
+	cli.On("Task", mock.Anything, &factory.TaskIn{}).Return(
+		func(request context.Context, _ *factory.TaskIn) (*factory.TaskOut, error) {
 			cancel()
 			return nil, request.Err()
 		},
@@ -73,9 +73,9 @@ func TestShutdownWaitsForFinalReport(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		cli := mocks.NewClient(t)
-		cli.On("Task", mock.Anything, &forge.TaskIn{}).Return(&forge.TaskOut{Task: &forge.Task{}}, nil).Once()
+		cli.On("Task", mock.Anything, &factory.TaskIn{}).Return(&factory.TaskOut{Task: &factory.Task{}}, nil).Once()
 		reported := false
-		err := Run(ctx, cli, func(job context.Context, _ *forge.Task) error {
+		err := Run(ctx, cli, func(job context.Context, _ *factory.Task) error {
 			start := time.Now()
 			cancel()
 			require.NoError(t, job.Err())
@@ -91,8 +91,8 @@ func TestShutdownWaitsForFinalReport(t *testing.T) {
 
 func TestRunnerPanic(t *testing.T) {
 	cli := mocks.NewClient(t)
-	cli.On("Task", mock.Anything, &forge.TaskIn{}).Return(&forge.TaskOut{Task: &forge.Task{}}, nil).Once()
-	err := Run(t.Context(), cli, func(context.Context, *forge.Task) error {
+	cli.On("Task", mock.Anything, &factory.TaskIn{}).Return(&factory.TaskOut{Task: &factory.Task{}}, nil).Once()
+	err := Run(t.Context(), cli, func(context.Context, *factory.Task) error {
 		panic("task payload")
 	}, time.Minute)
 	require.ErrorContains(t, err, "runner panic")

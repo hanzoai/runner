@@ -13,7 +13,7 @@ import (
 
 	"github.com/hanzoai/runner/internal/pkg/broker"
 	"github.com/hanzoai/runner/internal/pkg/client"
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,14 +41,14 @@ func TestValidateBrokerListenAddrAndZapUnixCustomModeE2E(t *testing.T) {
 
 	// Stand up mock upstream Factory speaking binary ZAP on loopback
 	app := zip.New(zip.Config{DisableStartupMessage: true})
-	app.Post("/v1/runner/register", func(_ context.Context, in *forge.RegisterIn) (*forge.RegisterOut, error) {
+	app.Post("/v1/runner/register", func(_ context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
 		assert.Equal(t, "Bearer owner-iam", in.Token)
-		return &forge.RegisterOut{Runner: forge.Identity{ID: 9, UUID: "uds-uuid-9", Name: in.Name}}, nil
+		return &factory.RegisterOut{Runner: factory.Identity{ID: 9, UUID: "uds-uuid-9", Name: in.Name}}, nil
 	})
-	app.Post("/v1/runner/task", func(_ context.Context, in *forge.TaskIn) (*forge.TaskOut, error) {
+	app.Post("/v1/runner/task", func(_ context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
 		assert.Equal(t, "uds-uuid-9", in.UUID)
 		assert.Equal(t, "Bearer owner-iam", in.Token)
-		return &forge.TaskOut{Queue: 12}, nil
+		return &factory.TaskOut{Queue: 12}, nil
 	})
 	upLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -95,13 +95,13 @@ func TestValidateBrokerListenAddrAndZapUnixCustomModeE2E(t *testing.T) {
 	t.Setenv("HANZO_RUNNER_BROKER", listenAddr)
 	regCli, err := client.New("https://factory.hanzo.ai", "", client.Brokered{}, false, 5*time.Second)
 	require.NoError(t, err)
-	regOut, err := regCli.Register(context.Background(), &forge.RegisterIn{Name: "pod"})
+	regOut, err := regCli.Register(context.Background(), &factory.RegisterIn{Name: "pod"})
 	require.NoError(t, err)
 	assert.Equal(t, "uds-uuid-9", regOut.Runner.UUID)
 
 	runCli, err := client.New("https://factory.hanzo.ai", regOut.Runner.UUID, client.Brokered{}, false, 5*time.Second)
 	require.NoError(t, err)
-	taskOut, err := runCli.Task(context.Background(), &forge.TaskIn{Queue: 12})
+	taskOut, err := runCli.Task(context.Background(), &factory.TaskIn{Queue: 12})
 	require.NoError(t, err)
 	assert.Equal(t, int64(12), taskOut.Queue)
 }

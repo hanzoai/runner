@@ -6,8 +6,8 @@
 //
 // A pod is two containers. This one mounts the runner credential of the owner the job is
 // billed to and exchanges it at IAM; the other runs the runner and, in host mode, the steps
-// of the job beside it, which are whatever the repository says. The runner reaches the forge through
-// this process over binary ZAP (zip.Call), and this process forwards every call to the forge over
+// of the job beside it, which are whatever the repository says. The runner reaches Hanzo Factory through
+// this process over binary ZAP (zip.Call), and this process forwards every call to Hanzo Factory over
 // binary ZAP (zip.Call) with its own IAM access token. A step can reach this process too, so it
 // admits only what the pod's runner is for:
 //
@@ -34,7 +34,7 @@
 //   - every other operation only with that handle;
 //   - the labels the broker was started with, on every registration and declaration.
 //
-// The forge too hands a runner's handle to no one that names it only: registering a name the
+// Hanzo Factory too hands a runner's handle to no one that names it only: registering a name the
 // owner's runner already has is a conflict unless the caller presents that runner's handle, and a
 // registration through a host's broker presents none, whatever the caller sends.
 //
@@ -64,7 +64,7 @@ import (
 	"time"
 
 	"github.com/hanzoai/runner/internal/pkg/custody"
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 
 	"github.com/valyala/fasthttp"
 	zhttp "zap-proto.io/http"
@@ -76,7 +76,7 @@ type Tokens interface {
 	Token(ctx context.Context) (string, error)
 }
 
-// bodyLimit bounds a request: a log batch is the large one, and the forge's own ceiling is the same.
+// bodyLimit bounds a request: a log batch is the large one, and Hanzo Factory's own ceiling is the same.
 const bodyLimit = 16 << 20
 
 const (
@@ -85,8 +85,8 @@ const (
 	defaultPQTLSPath = "/etc/hanzo/pq-zap-tls"
 	// defaultPQTLSServerName is the canonical SAN of the fleet PQ-TLS bundle.
 	defaultPQTLSServerName = "hanzo-pq-zap.internal"
-	// upstreamScheme is the private zip transport scheme used for forwarding to the forge.
-	upstreamScheme = "broker-forge"
+	// upstreamScheme is the private zip transport scheme used for forwarding to Hanzo Factory.
+	upstreamScheme = "broker-factory"
 	// brokerUnixScheme is the private zip transport scheme used for serving native binary ZAP on UDS.
 	brokerUnixScheme = "broker-unix"
 	// DefaultSocketMode is the default Unix Domain Socket permission for HANZO_RUNNER_BROKER_ADDR.
@@ -146,7 +146,7 @@ func ParseUnixSocketAddr(raw string) (string, bool, error) {
 	return cleaned, true, nil
 }
 
-// Broker forwards a pod's or host's binary ZAP runner protocol to the forge as the owner whose
+// Broker forwards a pod's or host's binary ZAP runner protocol to Hanzo Factory as the owner whose
 // credential it holds.
 type Broker struct {
 	upstream   *url.URL
@@ -165,7 +165,7 @@ type Broker struct {
 	uuid string // the handle the one registration returned
 }
 
-// New returns a broker for the forge at upstream, for the one job this pod was started for.
+// New returns a broker for Hanzo Factory at upstream, for the one job this pod was started for.
 func New(upstream string, tokens Tokens, job int64) (*Broker, error) {
 	if job <= 0 {
 		return nil, errors.New("the broker is for one job: its id is not set")
@@ -208,13 +208,13 @@ func NewHost(upstream string, tokens Tokens, owner, name string, labels []string
 func newBroker(upstream string, tokens Tokens, job int64, owner, name string, labels []string, state string) (*Broker, error) {
 	u, err := url.Parse(upstream)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "zap") {
-		return nil, fmt.Errorf("forge address %q is not an absolute URL", upstream)
+		return nil, fmt.Errorf("Hanzo Factory address %q is not an absolute URL", upstream)
 	}
 	if u.Scheme == "http" || u.Scheme == "zap" {
 		host := u.Hostname()
 		if !strings.EqualFold(host, "localhost") {
 			if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-				return nil, fmt.Errorf("forge address %q uses plaintext %s:// for a non-loopback host; https:// is required", upstream, u.Scheme)
+				return nil, fmt.Errorf("Hanzo Factory address %q uses plaintext %s:// for a non-loopback host; https:// is required", upstream, u.Scheme)
 			}
 		}
 	}
@@ -223,7 +223,7 @@ func newBroker(upstream string, tokens Tokens, job int64, owner, name string, la
 	}
 	conn, err := dialUpstream(u, pqTLSPath)
 	if err != nil {
-		return nil, fmt.Errorf("dial forge: %w", err)
+		return nil, fmt.Errorf("dial Hanzo Factory: %w", err)
 	}
 	b := &Broker{
 		upstream: u,
@@ -442,7 +442,7 @@ func trusted(path string, dir bool) error {
 	return nil
 }
 
-// handle is what the forge calls a runner: a UUID.
+// handle is what Hanzo Factory calls a runner: a UUID.
 var handle = regexp.MustCompile(`^[0-9A-Za-z-]{1,64}$`)
 
 // keep writes the handle where a restart finds it: whole or not at all, readable by this user alone.
@@ -485,28 +485,28 @@ func (b *Broker) host() bool { return b.job == 0 }
 
 // authorize verifies that the caller presented this broker's pinned runner handle and mints the
 // upstream credential carrying the broker's own fresh IAM Bearer token.
-func (b *Broker) authorize(ctx context.Context, presented string) (forge.Credential, error) {
+func (b *Broker) authorize(ctx context.Context, presented string) (factory.Credential, error) {
 	if presented == "" {
-		return forge.Credential{}, zip.ErrForbidden("no runner named")
+		return factory.Credential{}, zip.ErrForbidden("no runner named")
 	}
 	b.mu.Lock()
 	uuid := b.uuid
 	b.mu.Unlock()
 	if uuid == "" || presented != uuid {
-		return forge.Credential{}, zip.ErrForbidden("not this runner")
+		return factory.Credential{}, zip.ErrForbidden("not this runner")
 	}
 	token, err := b.tokens.Token(ctx)
 	if err != nil {
 		slog.Error("broker: iam token failed", "op", "authorize", "err", err)
-		return forge.Credential{}, zip.Errorf(502, "iam token: %v", err)
+		return factory.Credential{}, zip.Errorf(502, "iam token: %v", err)
 	}
-	return forge.Credential{UUID: uuid, Token: "Bearer " + token}, nil
+	return factory.Credential{UUID: uuid, Token: "Bearer " + token}, nil
 }
 
 // register admits one registration, held under the lock so two cannot race, and pins the pod's
 // (ephemeral + job) or host's (non-ephemeral, owner, name, labels) attributes. Any caller-supplied
-// handle or credential is stripped. A registration the forge refuses is not spent.
-func (b *Broker) register(ctx context.Context, in *forge.RegisterIn) (*forge.RegisterOut, error) {
+// handle or credential is stripped. A registration Hanzo Factory refuses is not spent.
+func (b *Broker) register(ctx context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.uuid != "" {
@@ -517,12 +517,12 @@ func (b *Broker) register(ctx context.Context, in *forge.RegisterIn) (*forge.Reg
 		slog.Error("broker: iam token failed", "op", "register", "err", err)
 		return nil, zip.Errorf(502, "iam token: %v", err)
 	}
-	var req forge.RegisterIn
+	var req factory.RegisterIn
 	if in != nil {
 		req = *in
 	}
 	// Never forward any caller-supplied handle or token on registration.
-	req.Credential = forge.Credential{UUID: "", Token: "Bearer " + token}
+	req.Credential = factory.Credential{UUID: "", Token: "Bearer " + token}
 	if b.host() {
 		req.Ephemeral = false
 		req.Job = 0
@@ -535,12 +535,12 @@ func (b *Broker) register(ctx context.Context, in *forge.RegisterIn) (*forge.Reg
 		req.Ephemeral = true
 		req.Job = b.job
 	}
-	out, err := zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, b.conn, "post_runner_register", &req)
+	out, err := zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, b.conn, "post_runner_register", &req)
 	if err != nil {
 		return nil, err
 	}
 	if out == nil || !handle.MatchString(out.Runner.UUID) {
-		return nil, zip.Errorf(502, "register: the forge answered no handle")
+		return nil, zip.Errorf(502, "register: Hanzo Factory answered no handle")
 	}
 	if err := b.pin(strings.Clone(out.Runner.UUID)); err != nil {
 		return nil, zip.ErrInternal("register: the runner's handle is not kept: " + err.Error())
@@ -548,9 +548,9 @@ func (b *Broker) register(ctx context.Context, in *forge.RegisterIn) (*forge.Reg
 	return out, nil
 }
 
-func (b *Broker) declare(ctx context.Context, in *forge.DeclareIn) (*forge.DeclareOut, error) {
+func (b *Broker) declare(ctx context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
 	var presented string
-	var req forge.DeclareIn
+	var req factory.DeclareIn
 	if in != nil {
 		presented = in.Credential.UUID
 		req = *in
@@ -563,12 +563,12 @@ func (b *Broker) declare(ctx context.Context, in *forge.DeclareIn) (*forge.Decla
 	if b.host() {
 		req.Labels = append([]string(nil), b.labels...)
 	}
-	return zip.Call[forge.DeclareIn, forge.DeclareOut](ctx, b.conn, "post_runner_declare", &req)
+	return zip.Call[factory.DeclareIn, factory.DeclareOut](ctx, b.conn, "post_runner_declare", &req)
 }
 
-func (b *Broker) task(ctx context.Context, in *forge.TaskIn) (*forge.TaskOut, error) {
+func (b *Broker) task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
 	var presented string
-	var req forge.TaskIn
+	var req factory.TaskIn
 	if in != nil {
 		presented = in.Credential.UUID
 		req = *in
@@ -578,12 +578,12 @@ func (b *Broker) task(ctx context.Context, in *forge.TaskIn) (*forge.TaskOut, er
 		return nil, err
 	}
 	req.Credential = cred
-	return zip.Call[forge.TaskIn, forge.TaskOut](ctx, b.conn, "post_runner_task", &req)
+	return zip.Call[factory.TaskIn, factory.TaskOut](ctx, b.conn, "post_runner_task", &req)
 }
 
-func (b *Broker) stateOp(ctx context.Context, in *forge.StateIn) (*forge.StateOut, error) {
+func (b *Broker) stateOp(ctx context.Context, in *factory.StateIn) (*factory.StateOut, error) {
 	var presented string
-	var req forge.StateIn
+	var req factory.StateIn
 	if in != nil {
 		presented = in.Credential.UUID
 		req = *in
@@ -593,12 +593,12 @@ func (b *Broker) stateOp(ctx context.Context, in *forge.StateIn) (*forge.StateOu
 		return nil, err
 	}
 	req.Credential = cred
-	return zip.Call[forge.StateIn, forge.StateOut](ctx, b.conn, "post_runner_state", &req)
+	return zip.Call[factory.StateIn, factory.StateOut](ctx, b.conn, "post_runner_state", &req)
 }
 
-func (b *Broker) logOp(ctx context.Context, in *forge.LogIn) (*forge.LogOut, error) {
+func (b *Broker) logOp(ctx context.Context, in *factory.LogIn) (*factory.LogOut, error) {
 	var presented string
-	var req forge.LogIn
+	var req factory.LogIn
 	if in != nil {
 		presented = in.Credential.UUID
 		req = *in
@@ -608,7 +608,7 @@ func (b *Broker) logOp(ctx context.Context, in *forge.LogIn) (*forge.LogOut, err
 		return nil, err
 	}
 	req.Credential = cred
-	return zip.Call[forge.LogIn, forge.LogOut](ctx, b.conn, "post_runner_log", &req)
+	return zip.Call[factory.LogIn, factory.LogOut](ctx, b.conn, "post_runner_log", &req)
 }
 
 // upstreamWire is the fasthttp client used by the broker's upstream zip.Conn.

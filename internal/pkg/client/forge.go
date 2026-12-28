@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/valyala/fasthttp"
@@ -29,12 +29,12 @@ import (
 	"zap-proto.io/zip"
 )
 
-// Forge is a live handle to one forge. Every operation is a zip.Call addressed
-// by the op's name, so the runner never spells a URL: the forge registers
-// POST /v1/runner/<name> and zip derives the name both ends use from it.
+// Forge is a live handle to one Hanzo Factory instance. Every operation is a
+// zip.Call addressed by the op's name, so the runner never spells a URL: Factory
+// registers POST /v1/runner/<name> and zip derives the name both ends use from it.
 type Forge struct {
-	address string // as configured, and what a job is told its forge is
-	uuid    string // the handle the forge gave this runner; empty until it registers
+	address string // as configured, and what a job is told Hanzo Factory is
+	uuid    string // the handle Hanzo Factory gave this runner; empty until it registers
 	tokens  Tokens // the owner's credential the runner runs with
 	conn    *zip.Conn
 	wire    *wire
@@ -55,7 +55,7 @@ func IsLoopbackHost(host string) bool {
 func ValidateForgeURL(address string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(address))
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "zap") {
-		return nil, fmt.Errorf("forge address %q is not an absolute URL", address)
+		return nil, fmt.Errorf("Hanzo Factory address %q is not an absolute URL", address)
 	}
 	if (u.Scheme == "http" || u.Scheme == "zap") && !IsLoopbackHost(u.Hostname()) {
 		return nil, fmt.Errorf("address %q uses plaintext %s:// for a non-loopback host; use zap+unix:// or https://", address, u.Scheme)
@@ -93,8 +93,8 @@ func ParseBrokerUnixSocket(raw string) (string, bool, error) {
 	return cleaned, true, nil
 }
 
-// New returns a handle to the forge at address. Every call carries the access
-// token tokens gives for it, and uuid, the handle the forge gave this runner when it
+// New returns a handle to Hanzo Factory at address. Every call carries the access
+// token tokens gives for it, and uuid, the handle Factory gave this runner when it
 // registered (empty while registering); wait bounds a call, and insecure accepts a
 // certificate this host does not trust.
 func New(address, uuid string, tokens Tokens, insecure bool, wait time.Duration) (*Forge, error) {
@@ -108,8 +108,8 @@ func New(address, uuid string, tokens Tokens, insecure bool, wait time.Duration)
 			}
 		}
 	}
-	// A pod's runner reaches the forge through its broker over the same binary ZAP
-	// zip.Conn path, and tells its jobs the forge's own address: artifacts and the like
+	// A pod's runner reaches Hanzo Factory through its broker over the same binary ZAP
+	// zip.Conn path, and tells its jobs Factory's own address: artifacts and the like
 	// are the job's to fetch, with the job's own token.
 	via := address
 	if b := BrokerFromEnv(); b != "" {
@@ -124,17 +124,17 @@ func New(address, uuid string, tokens Tokens, insecure bool, wait time.Duration)
 
 // credential is what a call presents: the owner's bearer, and which of its runners is
 // calling.
-func (f *Forge) credential(ctx context.Context) (forge.Credential, error) {
+func (f *Forge) credential(ctx context.Context) (factory.Credential, error) {
 	token, err := f.tokens.Token(ctx)
 	if err != nil {
-		return forge.Credential{}, err
+		return factory.Credential{}, err
 	}
-	return forge.Credential{UUID: f.uuid, Token: "Bearer " + token}, nil
+	return factory.Credential{UUID: f.uuid, Token: "Bearer " + token}, nil
 }
 
 func (f *Forge) Address() string { return f.address }
 
-// scheme names the wire a runner reaches its forge over: ordinary HTTP/HTTPS or
+// scheme names the wire a runner reaches Hanzo Factory over: ordinary HTTP/HTTPS or
 // native ZAP, with a ceiling on the wait and the operator's answer on certificates.
 //
 // It is the runner's own scheme rather than "http" and "https" because
@@ -156,8 +156,8 @@ var (
 // dial resolves the configured address to the wire the runner speaks over it.
 //
 // The ceiling is not optional: a call is not cancellable once it is on the wire
-// — a context deadline fails it before the first byte and never after — so a
-// forge that accepts a connection and then says nothing would hold the poll
+// — a context deadline fails it before the first byte and never after — so
+// an upstream that accepts a connection and then says nothing would hold the poll
 // loop for as long as it liked.
 func dial(address string, insecure bool, wait time.Duration) (*zip.Conn, *wire, error) {
 	sockPath, isUnix, err := ParseBrokerUnixSocket(address)
@@ -219,25 +219,25 @@ func dial(address string, insecure bool, wait time.Duration) (*zip.Conn, *wire, 
 		}, failed: map[string]error{}}
 		return w
 	}})
-	// Host only: the op plane answers at the root of the forge, and a dialer
+	// Host only: the op plane answers at the root of Hanzo Factory, and a dialer
 	// cannot use a path.
 	conn, err := zip.Dial(scheme + "://" + u.Host)
 	return conn, w, err
 }
 
-// wire is the transport client a forge (or broker) is reached over. It states the
-// request's scheme as the client's own when speaking over HTTP/HTTPS: zip addresses
-// a call by host and path and leaves the URI's scheme at fasthttp's default, http,
-// and a HostClient with IsTLS refuses a request whose scheme says otherwise ("can't
-// follow redirects to a different protocol") before it dials, so an https forge was
-// unreachable. And it keeps each op's last transport error as the transport gave it:
+// wire is the transport client Hanzo Factory (or broker) is reached over. It states
+// the request's scheme as the client's own when speaking over HTTP/HTTPS: zip
+// addresses a call by host and path and leaves the URI's scheme at fasthttp's default,
+// http, and a HostClient with IsTLS refuses a request whose scheme says otherwise
+// ("can't follow redirects to a different protocol") before it dials, so an https
+// Factory endpoint was unreachable. And it keeps each op's last transport error as the transport gave it:
 // zip.Call reports one as text, and whether a call left this host (unsent) is read
 // from the error's type.
 type wire struct {
 	*fasthttp.HostClient
 	zapClient *zhttp.Transport
 	mu        sync.Mutex
-	failed    map[string]error // by the op's path; nil once a call reached the forge
+	failed    map[string]error // by the op's path; nil once a call reached Hanzo Factory
 }
 
 func (c *wire) Do(req *fasthttp.Request, resp *fasthttp.Response) error {
@@ -258,7 +258,7 @@ func (c *wire) Do(req *fasthttp.Request, resp *fasthttp.Response) error {
 	return err
 }
 
-// last is the transport error of op's last call, nil when it reached the forge.
+// last is the transport error of op's last call, nil when it reached Hanzo Factory.
 func (c *wire) last(op string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -266,10 +266,10 @@ func (c *wire) last(op string) error {
 }
 
 // unsent reports whether err, a call's transport error, came before the request
-// left this host: the forge's name did not resolve, or no connection to it was
-// made. The forge saw nothing of such a call. A failure once the request was
+// left this host: Factory's name did not resolve, or no connection to it was
+// made. Hanzo Factory saw nothing of such a call. A failure once the request was
 // written — a reply that did not come in time, a connection closed or reset
-// before the answer — is not unsent: the forge may have acted on it.
+// before the answer — is not unsent: Factory may have acted on it.
 func unsent(err error) bool {
 	var dns *net.DNSError
 	var op *net.OpError
@@ -374,13 +374,13 @@ func isInternalHost(host string) bool {
 	return false
 }
 
-func (f *Forge) Register(ctx context.Context, in *forge.RegisterIn) (*forge.RegisterOut, error) {
+func (f *Forge) Register(ctx context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err
 	}
 	in.Credential = cred
-	return take(zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, f.conn, "post_runner_register", in))
+	return take(zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, f.conn, "post_runner_register", in))
 }
 
 // declareTries is how many times Declare is sent when it never leaves this
@@ -393,9 +393,9 @@ const (
 
 // Declare is sent again when it never left this host (unsent): a pod's network
 // may not answer at its first moment, and a daemon that fails to declare exits.
-// Declaring is idempotent, and an unsent declare was never seen; any answer the
-// forge gave, and any failure after the request was sent, is returned at once.
-func (f *Forge) Declare(ctx context.Context, in *forge.DeclareIn) (*forge.DeclareOut, error) {
+// Declaring is idempotent, and an unsent declare was never seen; any answer
+// Hanzo Factory gave, and any failure after the request was sent, is returned at once.
+func (f *Forge) Declare(ctx context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err
@@ -403,12 +403,12 @@ func (f *Forge) Declare(ctx context.Context, in *forge.DeclareIn) (*forge.Declar
 	in.Credential = cred
 	const op = "post_runner_declare"
 	for try := 1; ; try++ {
-		out, err := take(zip.Call[forge.DeclareIn, forge.DeclareOut](ctx, f.conn, op, in))
+		out, err := take(zip.Call[factory.DeclareIn, factory.DeclareOut](ctx, f.conn, op, in))
 		if err == nil || try == declareTries || !unsent(f.wire.last(op)) {
 			return out, err
 		}
 		wait := time.Duration(try) * declareStep
-		log.WithError(err).Warnf("declare: the forge was not reached (try %d of %d); again in %s", try, declareTries, wait)
+		log.WithError(err).Warnf("declare: Hanzo Factory was not reached (try %d of %d); again in %s", try, declareTries, wait)
 		select {
 		case <-ctx.Done():
 			return nil, err
@@ -417,31 +417,31 @@ func (f *Forge) Declare(ctx context.Context, in *forge.DeclareIn) (*forge.Declar
 	}
 }
 
-func (f *Forge) Task(ctx context.Context, in *forge.TaskIn) (*forge.TaskOut, error) {
+func (f *Forge) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err
 	}
 	in.Credential = cred
-	return take(zip.Call[forge.TaskIn, forge.TaskOut](ctx, f.conn, "post_runner_task", in))
+	return take(zip.Call[factory.TaskIn, factory.TaskOut](ctx, f.conn, "post_runner_task", in))
 }
 
-func (f *Forge) State(ctx context.Context, in *forge.StateIn) (*forge.StateOut, error) {
+func (f *Forge) State(ctx context.Context, in *factory.StateIn) (*factory.StateOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err
 	}
 	in.Credential = cred
-	return take(zip.Call[forge.StateIn, forge.StateOut](ctx, f.conn, "post_runner_state", in))
+	return take(zip.Call[factory.StateIn, factory.StateOut](ctx, f.conn, "post_runner_state", in))
 }
 
-func (f *Forge) Log(ctx context.Context, in *forge.LogIn) (*forge.LogOut, error) {
+func (f *Forge) Log(ctx context.Context, in *factory.LogIn) (*factory.LogOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err
 	}
 	in.Credential = cred
-	return take(zip.Call[forge.LogIn, forge.LogOut](ctx, f.conn, "post_runner_log", in))
+	return take(zip.Call[factory.LogIn, factory.LogOut](ctx, f.conn, "post_runner_log", in))
 }
 
 // take gives the caller a reply it owns.
@@ -452,7 +452,7 @@ func (f *Forge) Log(ctx context.Context, in *forge.LogIn) (*forge.LogOut, error)
 // carries therefore points into memory the next call writes over. Measured on
 // this wire: a runner token registered as "runner-secret" read back
 // "1.2.3r-secret" one call later, the version string of the call in between
-// laid over its first five bytes, and the forge answered 401 to a runner that
+// laid over its first five bytes, and Hanzo Factory answered 401 to a runner that
 // was registered.
 //
 // So a reply is copied here, at the one door replies come through, and nothing

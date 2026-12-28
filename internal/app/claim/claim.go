@@ -13,12 +13,12 @@ import (
 	"github.com/hanzoai/runner/internal/pkg/client"
 	"github.com/hanzoai/runner/internal/pkg/metrics"
 
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 )
 
 // Run claims once and waits for the assigned task's final report.
 // An empty response releases the VM immediately.
-func Run(ctx context.Context, cli client.Client, run func(context.Context, *forge.Task) error, grace time.Duration) (err error) {
+func Run(ctx context.Context, cli client.Client, run func(context.Context, *factory.Task) error, grace time.Duration) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("runner panic (%T)", p)
@@ -29,7 +29,7 @@ func Run(ctx context.Context, cli client.Client, run func(context.Context, *forg
 	}
 
 	start := time.Now()
-	out, err := cli.Task(ctx, &forge.TaskIn{})
+	out, err := cli.Task(ctx, &factory.TaskIn{})
 	metrics.PollFetchDuration.Observe(time.Since(start).Seconds())
 	if err != nil {
 		metrics.PollFetchTotal.WithLabelValues(metrics.LabelResultError).Inc()

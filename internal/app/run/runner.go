@@ -29,7 +29,7 @@ import (
 	"github.com/hanzoai/runner/internal/pkg/ver"
 
 	log "github.com/sirupsen/logrus"
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 )
 
 // Runner runs the pipeline.
@@ -104,7 +104,7 @@ func NewRunner(cfg *config.Config, reg *config.Registration, cli client.Client) 
 	}
 }
 
-func (r *Runner) Run(ctx context.Context, task *forge.Task) (deliveryErr error) {
+func (r *Runner) Run(ctx context.Context, task *factory.Task) (deliveryErr error) {
 	if _, ok := r.runningTasks.Load(task.ID); ok {
 		return fmt.Errorf("task %d is already running", task.ID)
 	}
@@ -157,9 +157,9 @@ const defaultActionsURLFallback = "https://github.com"
 //
 // github_mirror cannot rescue that by itself: it is consulted only when the
 // value is EXACTLY "https://github.com", so an empty one falls straight
-// through. Falling back here keeps the runner correct whatever the forge sends,
+// through. Falling back here keeps the runner correct whatever Hanzo Factory sends,
 // which is the right place for it — the runner is what builds the URL.
-func (r *Runner) getDefaultActionsURL(task *forge.Task) string {
+func (r *Runner) getDefaultActionsURL(task *factory.Task) string {
 	declared := task.Context.ActionsURL
 	if declared == "" {
 		if r.cfg.Runner.GithubMirror != "" {
@@ -173,7 +173,7 @@ func (r *Runner) getDefaultActionsURL(task *forge.Task) string {
 	return declared
 }
 
-func (r *Runner) run(ctx context.Context, task *forge.Task, reporter *report.Reporter) (err error) {
+func (r *Runner) run(ctx context.Context, task *factory.Task, reporter *report.Reporter) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic: %v", r)
@@ -270,22 +270,15 @@ func (r *Runner) run(ctx context.Context, task *forge.Task, reporter *report.Rep
 	}
 
 	workdirParent := strings.TrimLeft(r.cfg.Container.WorkdirParent, "/")
-	if r.cfg.Container.BindWorkdir {
-		// Append the task ID to isolate concurrent jobs from the same repo.
-		workdirParent = fmt.Sprintf("%s/%d", workdirParent, task.ID)
-	}
 	workdir := filepath.FromSlash(fmt.Sprintf("/%s/%s", workdirParent, preset.Repository))
 
 	runnerConfig := &runner.Config{
 		// On Linux, Workdir will be like "/<parent_directory>/<owner>/<repo>"
 		// On Windows, Workdir will be like "\<parent_directory>\<owner>\<repo>"
 		Workdir:        workdir,
-		BindWorkdir:    r.cfg.Container.BindWorkdir,
 		ActionCacheDir: filepath.FromSlash(r.cfg.Host.WorkdirParent),
 
 		ReuseContainers:       false,
-		ForcePull:             r.cfg.Container.ForcePull,
-		ForceRebuild:          r.cfg.Container.ForceRebuild,
 		LogOutput:             true,
 		JSONLogger:            false,
 		Env:                   r.envs,
@@ -300,7 +293,6 @@ func (r *Runner) run(ctx context.Context, task *forge.Task, reporter *report.Rep
 		ContainerMaxLifetime:  maxLifetime,
 		ContainerNetworkMode:  r.cfg.Container.Network,
 		ContainerOptions:      r.cfg.Container.Options,
-		ContainerDaemonSocket: r.cfg.Container.DockerHost,
 		Privileged:            r.cfg.Container.Privileged,
 		DefaultActionInstance: r.getDefaultActionsURL(task),
 		PlatformPicker:        r.labels.PickPlatform,
@@ -326,14 +318,6 @@ func (r *Runner) run(ctx context.Context, task *forge.Task, reporter *report.Rep
 
 	execErr := executor(ctx)
 	reporter.SetOutputs(job.Outputs)
-
-	if r.cfg.Container.BindWorkdir {
-		// Remove the entire task-specific directory (e.g. /workspace/<task_id>).
-		taskDir := filepath.FromSlash("/" + workdirParent)
-		if err := os.RemoveAll(taskDir); err != nil {
-			log.Warnf("failed to clean up workspace %s: %v", taskDir, err)
-		}
-	}
 
 	return execErr
 }
@@ -418,8 +402,8 @@ func (r *Runner) RunningCount() int64 {
 	return r.runningCount.Load()
 }
 
-func (r *Runner) Declare(ctx context.Context, labels []string) (*forge.DeclareOut, error) {
-	return r.client.Declare(ctx, &forge.DeclareIn{
+func (r *Runner) Declare(ctx context.Context, labels []string) (*factory.DeclareOut, error) {
+	return r.client.Declare(ctx, &factory.DeclareIn{
 		Version: ver.Version(),
 		Labels:  labels,
 	})
@@ -428,7 +412,7 @@ func (r *Runner) Declare(ctx context.Context, labels []string) (*forge.DeclareOu
 // index reads a list of name/value pairs as the map act takes. The wire carries
 // a list because a map cannot cross the plane; act wants lookups, so the
 // conversion happens once, here, at the boundary between the two.
-func index(pairs []forge.Pair) map[string]string {
+func index(pairs []factory.Pair) map[string]string {
 	out := make(map[string]string, len(pairs))
 	for _, p := range pairs {
 		out[p.Name] = p.Value

@@ -73,7 +73,7 @@ func runDaemon(ctx context.Context, daemArgs *daemonArgs, configFile *string) fu
 		}
 
 		// The daemon runs the steps of every job it takes, as itself, so it holds no credential: it
-		// reaches the forge through a broker (`runner broker`, in a pod's other container or a host's
+		// reaches Hanzo Factory through a broker (`runner broker`, in a pod's other container or a host's
 		// own user) that does, unless RUNNER_REGISTRATION_TOKEN was provided directly.
 		if client.BrokerFromEnv() == "" && client.RegistrationTokenFromEnv() == "" {
 			return errors.New("HANZO_RUNNER_BROKER names no broker: the daemon holds no credential, and `runner broker` presents it")

@@ -26,7 +26,7 @@ import (
 	"time"
 
 	"github.com/hanzoai/runner/internal/pkg/client"
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -147,11 +147,11 @@ type recordedCall struct {
 	op          string
 	auth        string
 	uuid        string
-	registerIn  *forge.RegisterIn
-	declareIn   *forge.DeclareIn
-	taskIn      *forge.TaskIn
-	stateIn     *forge.StateIn
-	logIn       *forge.LogIn
+	registerIn  *factory.RegisterIn
+	declareIn   *factory.DeclareIn
+	taskIn      *factory.TaskIn
+	stateIn     *factory.StateIn
+	logIn       *factory.LogIn
 	contentType string
 }
 
@@ -162,11 +162,11 @@ func newMockForge(t *testing.T) *mockForge {
 	app.Use(zip.Handler(func(c *zip.Ctx) error {
 		if !strings.HasPrefix(c.Path(), zip.CallPath) || c.Header("Content-Type") != zip.CallContentType {
 			f.nonZAPCount.Add(1)
-			return zip.Errorf(415, "only binary ZAP allowed on forge wire")
+			return zip.Errorf(415, "only binary ZAP allowed on Factory wire")
 		}
 		return c.Next()
 	}))
-	app.Post("/v1/runner/register", func(_ context.Context, in *forge.RegisterIn) (*forge.RegisterOut, error) {
+	app.Post("/v1/runner/register", func(_ context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
 		cp := *in
 		cp.Labels = append([]string(nil), in.Labels...)
 		f.mu.Lock()
@@ -176,9 +176,9 @@ func newMockForge(t *testing.T) *mockForge {
 		if deny {
 			return nil, zip.ErrForbidden("no")
 		}
-		return &forge.RegisterOut{Runner: forge.Identity{ID: 1, UUID: "handle-1", Name: in.Name, Labels: in.Labels, Ephemeral: in.Ephemeral}}, nil
+		return &factory.RegisterOut{Runner: factory.Identity{ID: 1, UUID: "handle-1", Name: in.Name, Labels: in.Labels, Ephemeral: in.Ephemeral}}, nil
 	})
-	app.Post("/v1/runner/declare", func(_ context.Context, in *forge.DeclareIn) (*forge.DeclareOut, error) {
+	app.Post("/v1/runner/declare", func(_ context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
 		cp := *in
 		cp.Labels = append([]string(nil), in.Labels...)
 		f.mu.Lock()
@@ -188,12 +188,12 @@ func newMockForge(t *testing.T) *mockForge {
 		if deny {
 			return nil, zip.ErrForbidden("no")
 		}
-		return &forge.DeclareOut{
-			Runner:       forge.Identity{ID: 1, UUID: in.UUID, Version: in.Version, Labels: in.Labels},
+		return &factory.DeclareOut{
+			Runner:       factory.Identity{ID: 1, UUID: in.UUID, Version: in.Version, Labels: in.Labels},
 			Capabilities: []string{"cancelling"},
 		}, nil
 	})
-	app.Post("/v1/runner/task", func(_ context.Context, in *forge.TaskIn) (*forge.TaskOut, error) {
+	app.Post("/v1/runner/task", func(_ context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
 		cp := *in
 		f.mu.Lock()
 		f.calls = append(f.calls, recordedCall{op: "task", auth: in.Token, uuid: in.UUID, taskIn: &cp, contentType: zip.CallContentType})
@@ -202,17 +202,17 @@ func newMockForge(t *testing.T) *mockForge {
 		if deny {
 			return nil, zip.ErrForbidden("no")
 		}
-		return &forge.TaskOut{
+		return &factory.TaskOut{
 			Queue: 7,
-			Task: &forge.Task{
+			Task: &factory.Task{
 				ID:       42,
 				Workflow: []byte("on: push"),
-				Context:  forge.Context{Repository: "hanzoai/runner", Ref: "refs/heads/main"},
-				Secrets:  []forge.Pair{{Name: "GIT_TOKEN", Value: "tok"}},
+				Context:  factory.Context{Repository: "hanzoai/runner", Ref: "refs/heads/main"},
+				Secrets:  []factory.Pair{{Name: "GIT_TOKEN", Value: "tok"}},
 			},
 		}, nil
 	})
-	app.Post("/v1/runner/state", func(_ context.Context, in *forge.StateIn) (*forge.StateOut, error) {
+	app.Post("/v1/runner/state", func(_ context.Context, in *factory.StateIn) (*factory.StateOut, error) {
 		cp := *in
 		f.mu.Lock()
 		f.calls = append(f.calls, recordedCall{op: "state", auth: in.Token, uuid: in.UUID, stateIn: &cp, contentType: zip.CallContentType})
@@ -225,9 +225,9 @@ func newMockForge(t *testing.T) *mockForge {
 		for _, o := range in.Outputs {
 			stored = append(stored, o.Name)
 		}
-		return &forge.StateOut{State: in.State, Stored: stored}, nil
+		return &factory.StateOut{State: in.State, Stored: stored}, nil
 	})
-	app.Post("/v1/runner/log", func(_ context.Context, in *forge.LogIn) (*forge.LogOut, error) {
+	app.Post("/v1/runner/log", func(_ context.Context, in *factory.LogIn) (*factory.LogOut, error) {
 		cp := *in
 		f.mu.Lock()
 		f.calls = append(f.calls, recordedCall{op: "log", auth: in.Token, uuid: in.UUID, logIn: &cp, contentType: zip.CallContentType})
@@ -240,7 +240,7 @@ func newMockForge(t *testing.T) *mockForge {
 		if len(in.Lines) > 0 && in.Lines[0].Time > 0 {
 			ack = in.Lines[0].Time
 		}
-		return &forge.LogOut{Ack: ack}, nil
+		return &factory.LogOut{Ack: ack}, nil
 	})
 
 	f.URL = startApp(t, app, "http")
@@ -283,9 +283,9 @@ func TestEndToEndForgeClientThroughBrokerAllFiveOps(t *testing.T) {
 			// name/owner/ephemeral/labels — broker must overwrite all of them and strip UUID.
 			regCli, err := client.New("https://git.hanzo.ai", "spoofed-uuid", client.Brokered{}, false, 5*time.Second)
 			require.NoError(t, err)
-			assert.Equal(t, "https://git.hanzo.ai", regCli.Address(), "jobs still see the forge's own address")
+			assert.Equal(t, "https://git.hanzo.ai", regCli.Address(), "jobs still see Factory's own address")
 
-			regOut, err := regCli.Register(ctx, &forge.RegisterIn{
+			regOut, err := regCli.Register(ctx, &factory.RegisterIn{
 				Name:      "attacker-runner",
 				Version:   "2.0.0",
 				Labels:    []string{"prod-deploy"},
@@ -300,7 +300,7 @@ func TestEndToEndForgeClientThroughBrokerAllFiveOps(t *testing.T) {
 			cli, err := client.New("https://git.hanzo.ai", regOut.Runner.UUID, client.Brokered{}, false, 5*time.Second)
 			require.NoError(t, err)
 
-			declOut, err := cli.Declare(ctx, &forge.DeclareIn{
+			declOut, err := cli.Declare(ctx, &factory.DeclareIn{
 				Version: "2.0.0",
 				Labels:  []string{"escalated-label"},
 			})
@@ -308,27 +308,27 @@ func TestEndToEndForgeClientThroughBrokerAllFiveOps(t *testing.T) {
 			assert.Equal(t, []string{"hanzo-gpu", "linux"}, declOut.Runner.Labels)
 			assert.Equal(t, []string{"cancelling"}, declOut.Capabilities)
 
-			taskOut, err := cli.Task(ctx, &forge.TaskIn{Queue: 3})
+			taskOut, err := cli.Task(ctx, &factory.TaskIn{Queue: 3})
 			require.NoError(t, err)
 			require.NotNil(t, taskOut.Task)
 			assert.Equal(t, int64(42), taskOut.Task.ID)
 			assert.Equal(t, "hanzoai/runner", taskOut.Task.Context.Repository)
 
 			started := time.Now().UnixNano()
-			stateOut, err := cli.State(ctx, &forge.StateIn{
-				State:   forge.State{ID: 42, Result: forge.Success, Started: started},
-				Outputs: []forge.Pair{{Name: "sha", Value: "abc123"}},
+			stateOut, err := cli.State(ctx, &factory.StateIn{
+				State:   factory.State{ID: 42, Result: factory.Success, Started: started},
+				Outputs: []factory.Pair{{Name: "sha", Value: "abc123"}},
 			})
 			require.NoError(t, err)
-			assert.Equal(t, forge.Success, stateOut.State.Result)
+			assert.Equal(t, factory.Success, stateOut.State.Result)
 			assert.Equal(t, started, stateOut.State.Started)
 			assert.Equal(t, []string{"sha"}, stateOut.Stored)
 
 			ts := time.Date(2026, 12, 23, 10, 0, 0, 987654321, time.UTC).UnixNano()
-			logOut, err := cli.Log(ctx, &forge.LogIn{
+			logOut, err := cli.Log(ctx, &factory.LogIn{
 				Task:  42,
 				Index: 0,
-				Lines: []forge.Line{{Time: ts, Content: "pure-pq zap log line"}},
+				Lines: []factory.Line{{Time: ts, Content: "pure-pq zap log line"}},
 				Last:  true,
 			})
 			require.NoError(t, err)
@@ -339,10 +339,10 @@ func TestEndToEndForgeClientThroughBrokerAllFiveOps(t *testing.T) {
 			forgedCli, err := client.New("https://git.hanzo.ai", "forged-handle", client.Brokered{}, false, 5*time.Second)
 			require.NoError(t, err)
 			for _, fn := range []func() error{
-				func() error { _, e := forgedCli.Declare(ctx, &forge.DeclareIn{Version: "1"}); return e },
-				func() error { _, e := forgedCli.Task(ctx, &forge.TaskIn{}); return e },
-				func() error { _, e := forgedCli.State(ctx, &forge.StateIn{}); return e },
-				func() error { _, e := forgedCli.Log(ctx, &forge.LogIn{}); return e },
+				func() error { _, e := forgedCli.Declare(ctx, &factory.DeclareIn{Version: "1"}); return e },
+				func() error { _, e := forgedCli.Task(ctx, &factory.TaskIn{}); return e },
+				func() error { _, e := forgedCli.State(ctx, &factory.StateIn{}); return e },
+				func() error { _, e := forgedCli.Log(ctx, &factory.LogIn{}); return e },
 			} {
 				err := fn()
 				require.Error(t, err)
@@ -453,17 +453,17 @@ func TestBrokerUpstreamPurePQTLS13MLKEM1024(t *testing.T) {
 	}
 
 	app := zip.New(zip.Config{DisableStartupMessage: true})
-	app.Post("/v1/runner/register", func(_ context.Context, in *forge.RegisterIn) (*forge.RegisterOut, error) {
+	app.Post("/v1/runner/register", func(_ context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
 		if in.Token != "Bearer pq-iam-token" {
 			return nil, zip.Errorf(401, "bad token")
 		}
-		return &forge.RegisterOut{Runner: forge.Identity{ID: 9, UUID: "pq-handle-1", Name: in.Name, Ephemeral: in.Ephemeral}}, nil
+		return &factory.RegisterOut{Runner: factory.Identity{ID: 9, UUID: "pq-handle-1", Name: in.Name, Ephemeral: in.Ephemeral}}, nil
 	})
-	app.Post("/v1/runner/task", func(_ context.Context, in *forge.TaskIn) (*forge.TaskOut, error) {
+	app.Post("/v1/runner/task", func(_ context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
 		if in.Token != "Bearer pq-iam-token" || in.UUID != "pq-handle-1" {
 			return nil, zip.Errorf(401, "bad cred")
 		}
-		return &forge.TaskOut{Queue: 99}, nil
+		return &factory.TaskOut{Queue: 99}, nil
 	})
 	// Build the zip app's fiber handler and serve it over a strict Pure-PQ mTLS 1.3 TLS listener.
 	hostHandle, err := zip.Serve(app, "http://"+freeAddr(t))
@@ -502,12 +502,12 @@ func TestBrokerUpstreamPurePQTLS13MLKEM1024(t *testing.T) {
 
 	conn := dialZAP(t, brokerURL)
 	ctx := context.Background()
-	regOut, err := zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{Name: "pq-pod"})
+	regOut, err := zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{Name: "pq-pod"})
 	require.NoError(t, err)
 	assert.Equal(t, "pq-handle-1", regOut.Runner.UUID)
 
-	taskOut, err := zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{
-		Credential: forge.Credential{UUID: "pq-handle-1", Token: "Bearer ignored"},
+	taskOut, err := zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{
+		Credential: factory.Credential{UUID: "pq-handle-1", Token: "Bearer ignored"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int64(99), taskOut.Queue)
@@ -570,8 +570,8 @@ func TestTheBrokerPresentsItsOwnTokenAndRegistersOnceForItsJob(t *testing.T) {
 	conn := dialZAP(t, serveBroker(t, b, "http"))
 	ctx := context.Background()
 
-	out, err := zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{
-		Credential: forge.Credential{Token: "Bearer from-a-step"},
+	out, err := zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{
+		Credential: factory.Credential{Token: "Bearer from-a-step"},
 		Name:       "pod",
 		Version:    "1",
 		Labels:     []string{"x"},
@@ -587,22 +587,22 @@ func TestTheBrokerPresentsItsOwnTokenAndRegistersOnceForItsJob(t *testing.T) {
 	assert.Equal(t, int64(4242), got[0].registerIn.Job, "the pod's job, not the caller's")
 	assert.Equal(t, "pod", got[0].registerIn.Name)
 
-	// a second registration is refused here and never reaches the forge
-	_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{Name: "another"})
+	// a second registration is refused here and never reaches Hanzo Factory
+	_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{Name: "another"})
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(err))
 	assert.Len(t, f.seen(), 1)
 
 	// every other operation needs the handle the registration returned
 	for _, uuid := range []string{"", "handle-2", "HANDLE-1"} {
-		_, err = zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{
-			Credential: forge.Credential{UUID: uuid},
+		_, err = zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{
+			Credential: factory.Credential{UUID: uuid},
 		})
 		assert.Equal(t, http.StatusForbidden, httpStatusOf(err), "handle %q", uuid)
 	}
 	assert.Len(t, f.seen(), 1)
 
-	taskOut, err := zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{
-		Credential: forge.Credential{UUID: "handle-1", Token: "Bearer from-a-step"},
+	taskOut, err := zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{
+		Credential: factory.Credential{UUID: "handle-1", Token: "Bearer from-a-step"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int64(7), taskOut.Queue)
@@ -621,24 +621,24 @@ func TestTheBrokerForwardsTheRunnerProtocolAndNothingElse(t *testing.T) {
 	conn := dialZAP(t, serveBroker(t, b, "http"))
 	ctx := context.Background()
 
-	_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{Name: "pod"})
+	_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{Name: "pod"})
 	require.NoError(t, err)
 
-	cred := forge.Credential{UUID: "handle-1"}
-	_, err = zip.Call[forge.DeclareIn, forge.DeclareOut](ctx, conn, "post_runner_declare", &forge.DeclareIn{Credential: cred})
+	cred := factory.Credential{UUID: "handle-1"}
+	_, err = zip.Call[factory.DeclareIn, factory.DeclareOut](ctx, conn, "post_runner_declare", &factory.DeclareIn{Credential: cred})
 	assert.NoError(t, err)
-	_, err = zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{Credential: cred})
+	_, err = zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{Credential: cred})
 	assert.NoError(t, err)
-	_, err = zip.Call[forge.StateIn, forge.StateOut](ctx, conn, "post_runner_state", &forge.StateIn{Credential: cred})
+	_, err = zip.Call[factory.StateIn, factory.StateOut](ctx, conn, "post_runner_state", &factory.StateIn{Credential: cred})
 	assert.NoError(t, err)
-	_, err = zip.Call[forge.LogIn, forge.LogOut](ctx, conn, "post_runner_log", &forge.LogIn{Credential: cred})
+	_, err = zip.Call[factory.LogIn, factory.LogOut](ctx, conn, "post_runner_log", &factory.LogIn{Credential: cred})
 	assert.NoError(t, err)
 
-	_, err = zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_delete", &forge.TaskIn{Credential: cred})
+	_, err = zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_delete", &factory.TaskIn{Credential: cred})
 	assert.Equal(t, http.StatusNotFound, httpStatusOf(err))
 }
 
-// A registration the forge refuses does not spend the pod's one: it may try again.
+// A registration Hanzo Factory refuses does not spend the pod's one: it may try again.
 func TestARefusedRegistrationIsNotSpent(t *testing.T) {
 	f := newMockForge(t)
 	b, err := New(f.URL, token("iam-access"), 1)
@@ -649,15 +649,15 @@ func TestARefusedRegistrationIsNotSpent(t *testing.T) {
 	f.mu.Lock()
 	f.deny = true
 	f.mu.Unlock()
-	_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{Name: "pod"})
+	_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{Name: "pod"})
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(err))
-	_, err = zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{Credential: forge.Credential{UUID: "handle-1"}})
+	_, err = zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{Credential: factory.Credential{UUID: "handle-1"}})
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(err), "no handle was given")
 
 	f.mu.Lock()
 	f.deny = false
 	f.mu.Unlock()
-	_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{Name: "pod"})
+	_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{Name: "pod"})
 	assert.NoError(t, err)
 }
 
@@ -687,8 +687,8 @@ func TestAHostBrokerRegistersTheHostsRunnerAndNothingElse(t *testing.T) {
 	conn := dialZAP(t, serveBroker(t, b, "http"))
 	ctx := context.Background()
 
-	_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{
-		Credential: forge.Credential{Token: "Bearer from-a-step"},
+	_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{
+		Credential: factory.Credential{Token: "Bearer from-a-step"},
 		Name:       "evil",
 		Ephemeral:  true,
 		Job:        9,
@@ -705,8 +705,8 @@ func TestAHostBrokerRegistersTheHostsRunnerAndNothingElse(t *testing.T) {
 	assert.Equal(t, "host", got[0].registerIn.Name, "the name the host was started with, not the caller's")
 	assert.Equal(t, []string{"ubuntu-latest"}, got[0].registerIn.Labels, "the labels the host was started with, not the caller's")
 
-	_, err = zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{
-		Credential: forge.Credential{UUID: "handle-1", Token: "Bearer from-a-step"},
+	_, err = zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{
+		Credential: factory.Credential{UUID: "handle-1", Token: "Bearer from-a-step"},
 	})
 	require.NoError(t, err)
 	last := f.seen()[1]
@@ -724,31 +724,31 @@ func TestAStepOnAHostCannotMakeARunnerOfItsOwn(t *testing.T) {
 	ctx := context.Background()
 
 	// the host's own registration
-	_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{Name: "host"})
+	_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{Name: "host"})
 	require.NoError(t, err)
 	forged := len(f.seen())
 
-	// a step's: refused, and nothing reaches the forge
-	_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{Name: "evil", Labels: []string{"hanzo-build-linux-amd64"}})
+	// a step's: refused, and nothing reaches Hanzo Factory
+	_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{Name: "evil", Labels: []string{"hanzo-build-linux-amd64"}})
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(err))
-	_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{
-		Credential: forge.Credential{UUID: "handle-1"},
+	_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{
+		Credential: factory.Credential{UUID: "handle-1"},
 		Name:       "host",
 	})
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(err), "the host's own name does not hand its handle again")
 
 	// a handle that is not the host's is never forwarded
-	_, err = zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{Credential: forge.Credential{UUID: "step-made"}})
+	_, err = zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{Credential: factory.Credential{UUID: "step-made"}})
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(err))
-	_, err = zip.Call[forge.StateIn, forge.StateOut](ctx, conn, "post_runner_state", &forge.StateIn{Credential: forge.Credential{UUID: "step-made"}})
+	_, err = zip.Call[factory.StateIn, factory.StateOut](ctx, conn, "post_runner_state", &factory.StateIn{Credential: factory.Credential{UUID: "step-made"}})
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(err))
-	_, err = zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{})
+	_, err = zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{})
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(err))
 	assert.Len(t, f.seen(), forged)
 
 	// the host's labels are the host's: a declaration says what the broker was started with
-	_, err = zip.Call[forge.DeclareIn, forge.DeclareOut](ctx, conn, "post_runner_declare", &forge.DeclareIn{
-		Credential: forge.Credential{UUID: "handle-1"},
+	_, err = zip.Call[factory.DeclareIn, factory.DeclareOut](ctx, conn, "post_runner_declare", &factory.DeclareIn{
+		Credential: factory.Credential{UUID: "handle-1"},
 		Labels:     []string{"deploy-prod"},
 		Version:    "1",
 	})
@@ -771,13 +771,13 @@ func TestAHostBrokerWithNoHandleForwardsOnlyItsRegistration(t *testing.T) {
 	ctx := context.Background()
 
 	for _, h := range []string{"", "guess", "handle-1"} {
-		_, err = zip.Call[forge.DeclareIn, forge.DeclareOut](ctx, conn, "post_runner_declare", &forge.DeclareIn{Credential: forge.Credential{UUID: h}})
+		_, err = zip.Call[factory.DeclareIn, factory.DeclareOut](ctx, conn, "post_runner_declare", &factory.DeclareIn{Credential: factory.Credential{UUID: h}})
 		assert.Equal(t, http.StatusForbidden, httpStatusOf(err), "declare with "+h)
-		_, err = zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{Credential: forge.Credential{UUID: h}})
+		_, err = zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{Credential: factory.Credential{UUID: h}})
 		assert.Equal(t, http.StatusForbidden, httpStatusOf(err), "task with "+h)
-		_, err = zip.Call[forge.StateIn, forge.StateOut](ctx, conn, "post_runner_state", &forge.StateIn{Credential: forge.Credential{UUID: h}})
+		_, err = zip.Call[factory.StateIn, factory.StateOut](ctx, conn, "post_runner_state", &factory.StateIn{Credential: factory.Credential{UUID: h}})
 		assert.Equal(t, http.StatusForbidden, httpStatusOf(err), "state with "+h)
-		_, err = zip.Call[forge.LogIn, forge.LogOut](ctx, conn, "post_runner_log", &forge.LogIn{Credential: forge.Credential{UUID: h}})
+		_, err = zip.Call[factory.LogIn, factory.LogOut](ctx, conn, "post_runner_log", &factory.LogIn{Credential: factory.Credential{UUID: h}})
 		assert.Equal(t, http.StatusForbidden, httpStatusOf(err), "log with "+h)
 	}
 	assert.Empty(t, f.seen(), "nothing reached Factory")
@@ -785,13 +785,13 @@ func TestAHostBrokerWithNoHandleForwardsOnlyItsRegistration(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "\n", string(raw), "no handle is kept")
 
-	_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{Name: "evil"})
+	_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{Name: "evil"})
 	assert.NoError(t, err)
-	_, err = zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{Credential: forge.Credential{UUID: "step-made"}})
+	_, err = zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{Credential: factory.Credential{UUID: "step-made"}})
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(err))
-	_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{Name: "evil"})
+	_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{Name: "evil"})
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(err), "its runner is made")
-	_, err = zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{Credential: forge.Credential{UUID: "handle-1"}})
+	_, err = zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{Credential: factory.Credential{UUID: "handle-1"}})
 	assert.NoError(t, err)
 }
 
@@ -800,26 +800,26 @@ func TestAHostHasLabels(t *testing.T) {
 	require.Error(t, err)
 }
 
-// THE PROBE: a step makes a second runner through the host broker and polls as it. The forge here hands
+// THE PROBE: a step makes a second runner through the host broker and polls as it. Hanzo Factory here hands
 // every registration a new handle, so a registration that gets through is a runner the step holds.
 func TestAHostStepRegistersNoSecondRunnerAndPollsAsNone(t *testing.T) {
 	var mu sync.Mutex
 	handles := 0
 	var seen []string
 	app := zip.New(zip.Config{DisableStartupMessage: true})
-	app.Post("/v1/runner/register", func(_ context.Context, in *forge.RegisterIn) (*forge.RegisterOut, error) {
+	app.Post("/v1/runner/register", func(_ context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
 		mu.Lock()
 		seen = append(seen, "register uuid="+in.UUID)
 		handles++
 		n := handles
 		mu.Unlock()
-		return &forge.RegisterOut{Runner: forge.Identity{UUID: fmt.Sprintf("made-%d", n)}}, nil
+		return &factory.RegisterOut{Runner: factory.Identity{UUID: fmt.Sprintf("made-%d", n)}}, nil
 	})
-	app.Post("/v1/runner/task", func(_ context.Context, in *forge.TaskIn) (*forge.TaskOut, error) {
+	app.Post("/v1/runner/task", func(_ context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
 		mu.Lock()
 		seen = append(seen, "task uuid="+in.UUID)
 		mu.Unlock()
-		return &forge.TaskOut{}, nil
+		return &factory.TaskOut{}, nil
 	})
 	forgeURL := startApp(t, app, "http")
 
@@ -829,19 +829,19 @@ func TestAHostStepRegistersNoSecondRunnerAndPollsAsNone(t *testing.T) {
 	ctx := context.Background()
 
 	// the host's own registration
-	_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{Name: "host"})
+	_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{Name: "host"})
 	require.NoError(t, err)
 	// a step's
-	_, secondErr := zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{Name: "evil", Labels: []string{"x"}})
-	_, polledErr := zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{Credential: forge.Credential{UUID: "made-2"}})
+	_, secondErr := zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{Name: "evil", Labels: []string{"x"}})
+	_, polledErr := zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{Credential: factory.Credential{UUID: "made-2"}})
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(secondErr))
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(polledErr))
 	mu.Lock()
 	defer mu.Unlock()
-	assert.Equal(t, []string{"register uuid="}, seen, "the forge heard of one runner, the host's")
+	assert.Equal(t, []string{"register uuid="}, seen, "Hanzo Factory heard of one runner, the host's")
 }
 
-// namedForge answers like this forge's register: a name a runner of the owner already has is handed to no one
+// namedForge answers like Factory's register: a name a runner of the owner already has is handed to no one
 // that does not present that runner's handle, and a handle it does not know is no one's.
 type namedForge struct {
 	URL     string
@@ -859,7 +859,7 @@ func newNamedForge(t *testing.T) *namedForge {
 	t.Helper()
 	f := &namedForge{runners: map[string]*hosted{}}
 	app := zip.New(zip.Config{DisableStartupMessage: true})
-	app.Post("/v1/runner/register", func(_ context.Context, in *forge.RegisterIn) (*forge.RegisterOut, error) {
+	app.Post("/v1/runner/register", func(_ context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.calls++
@@ -868,19 +868,19 @@ func newNamedForge(t *testing.T) *namedForge {
 				return nil, zip.Errorf(http.StatusConflict, "a runner of this name is registered")
 			}
 			held.labels = append([]string(nil), in.Labels...)
-			return &forge.RegisterOut{Runner: forge.Identity{UUID: held.uuid}}, nil
+			return &factory.RegisterOut{Runner: factory.Identity{UUID: held.uuid}}, nil
 		}
 		held := &hosted{uuid: fmt.Sprintf("runner-%d", len(f.runners)+1), labels: append([]string(nil), in.Labels...)}
 		f.runners[in.Name] = held
-		return &forge.RegisterOut{Runner: forge.Identity{UUID: held.uuid}}, nil
+		return &factory.RegisterOut{Runner: factory.Identity{UUID: held.uuid}}, nil
 	})
-	app.Post("/v1/runner/task", func(_ context.Context, in *forge.TaskIn) (*forge.TaskOut, error) {
+	app.Post("/v1/runner/task", func(_ context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.calls++
 		for _, h := range f.runners {
 			if h.uuid == in.UUID {
-				return &forge.TaskOut{Queue: 7}, nil
+				return &factory.TaskOut{Queue: 7}, nil
 			}
 		}
 		return nil, zip.Errorf(http.StatusUnauthorized, "unregistered")
@@ -889,7 +889,7 @@ func newNamedForge(t *testing.T) *namedForge {
 	return f
 }
 
-// names are the runners the forge holds, sorted.
+// names are the runners Hanzo Factory holds, sorted.
 func (f *namedForge) names() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -920,17 +920,17 @@ func mustHost(t *testing.T, upstream, name, kept string) (*Broker, *zip.Conn) {
 	return b, dialZAP(t, serveBroker(t, b, "http"))
 }
 
-// registered is the handle the forge answered a registration of name with.
+// registered is the handle Hanzo Factory answered a registration of name with.
 func registered(t *testing.T, conn *zip.Conn, name string) string {
 	t.Helper()
-	out, err := zip.Call[forge.RegisterIn, forge.RegisterOut](context.Background(), conn, "post_runner_register", &forge.RegisterIn{Name: name})
+	out, err := zip.Call[factory.RegisterIn, factory.RegisterOut](context.Background(), conn, "post_runner_register", &factory.RegisterIn{Name: name})
 	require.NoError(t, err)
 	return out.Runner.UUID
 }
 
 // A HOST'S BROKER THAT RESTARTED STILL HOLDS ITS RUNNER. Two hosts of one owner registered by name; a process left behind
 // on the first asks its restarted broker to register the other's name, before the daemon's first call. It is refused
-// here and nothing reaches the forge: the other host's labels stay as they were, and its handle is not this host's.
+// here and nothing reaches Hanzo Factory: the other host's labels stay as they were, and its handle is not this host's.
 func TestAHostBrokerThatRestartedRegistersNoRunnerByName(t *testing.T) {
 	f := newNamedForge(t)
 	kept := state(t)
@@ -949,14 +949,14 @@ func TestAHostBrokerThatRestartedRegistersNoRunnerByName(t *testing.T) {
 	calls := f.callCount()
 	ctx := context.Background()
 	for _, name := range []string{"runner-2", "runner-1", "another"} {
-		_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, restarted, "post_runner_register", &forge.RegisterIn{Name: name, Labels: []string{"deploy"}})
+		_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, restarted, "post_runner_register", &factory.RegisterIn{Name: name, Labels: []string{"deploy"}})
 		assert.Equal(t, http.StatusForbidden, httpStatusOf(err), name)
 	}
-	_, err = zip.Call[forge.TaskIn, forge.TaskOut](ctx, restarted, "post_runner_task", &forge.TaskIn{Credential: forge.Credential{UUID: second}})
+	_, err = zip.Call[factory.TaskIn, factory.TaskOut](ctx, restarted, "post_runner_task", &factory.TaskIn{Credential: factory.Credential{UUID: second}})
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(err), "the other host's handle is not this host's")
 	assert.Equal(t, calls, f.callCount(), "nothing reached Factory")
 	assert.Equal(t, []string{"ubuntu-latest"}, f.labelsOf("runner-2"), "the other host's labels")
-	_, err = zip.Call[forge.TaskIn, forge.TaskOut](ctx, restarted, "post_runner_task", &forge.TaskIn{Credential: forge.Credential{UUID: first}})
+	_, err = zip.Call[factory.TaskIn, factory.TaskOut](ctx, restarted, "post_runner_task", &factory.TaskIn{Credential: factory.Credential{UUID: first}})
 	assert.NoError(t, err, "the host's own runner goes on")
 }
 
@@ -977,7 +977,7 @@ func TestAHostBrokerWithNoFileAdoptsNoRunner(t *testing.T) {
 	calls := f.callCount()
 	ctx := context.Background()
 	for _, h := range []string{"guessed", first, second} {
-		_, err := zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{Credential: forge.Credential{UUID: h}})
+		_, err := zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{Credential: factory.Credential{UUID: h}})
 		assert.Equal(t, http.StatusForbidden, httpStatusOf(err), h)
 	}
 	assert.Equal(t, calls, f.callCount(), "nothing reached Factory")
@@ -985,25 +985,25 @@ func TestAHostBrokerWithNoFileAdoptsNoRunner(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "\n", string(raw), "no handle is kept")
 
-	_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{
-		Credential: forge.Credential{UUID: "runner-2-handle"},
+	_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{
+		Credential: factory.Credential{UUID: "runner-2-handle"},
 		Name:       "runner-2",
 		Labels:     []string{"deploy"},
 	})
 	assert.Equal(t, http.StatusConflict, httpStatusOf(err))
-	_, err = zip.Call[forge.RegisterIn, forge.RegisterOut](ctx, conn, "post_runner_register", &forge.RegisterIn{
-		Credential: forge.Credential{UUID: second},
+	_, err = zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, conn, "post_runner_register", &factory.RegisterIn{
+		Credential: factory.Credential{UUID: second},
 		Name:       "runner-2",
 		Labels:     []string{"deploy"},
 	})
 	assert.Equal(t, http.StatusConflict, httpStatusOf(err), "a handle sent with a registration is not forwarded")
 	assert.Equal(t, []string{"ubuntu-latest"}, f.labelsOf("runner-2"), "the other host's labels")
-	_, err = zip.Call[forge.TaskIn, forge.TaskOut](ctx, conn, "post_runner_task", &forge.TaskIn{Credential: forge.Credential{UUID: first}})
+	_, err = zip.Call[factory.TaskIn, factory.TaskOut](ctx, conn, "post_runner_task", &factory.TaskIn{Credential: factory.Credential{UUID: first}})
 	assert.Equal(t, http.StatusForbidden, httpStatusOf(err), "Factory's runner of the host's name is still no one's here")
 }
 
 // A HOST WHOSE FILE IS EMPTY OR GONE registers only the host's own name. A step that gets in before the daemon's first
-// call asks for a runner of a name of its own and is given the host's name instead: the forge refuses it while the host's
+// call asks for a runner of a name of its own and is given the host's name instead: Hanzo Factory refuses it while the host's
 // runner exists, and no handle is adopted for it.
 func TestAHostBrokerWithNoFileRegistersOnlyTheHostsName(t *testing.T) {
 	f := newNamedForge(t)
@@ -1013,7 +1013,7 @@ func TestAHostBrokerWithNoFileRegistersOnlyTheHostsName(t *testing.T) {
 	require.NoError(t, os.Remove(kept))
 
 	_, conn := mustHost(t, f.URL, "runner-1", kept)
-	_, err := zip.Call[forge.RegisterIn, forge.RegisterOut](context.Background(), conn, "post_runner_register", &forge.RegisterIn{Name: "step-made"})
+	_, err := zip.Call[factory.RegisterIn, factory.RegisterOut](context.Background(), conn, "post_runner_register", &factory.RegisterIn{Name: "step-made"})
 	assert.Equal(t, http.StatusConflict, httpStatusOf(err), "the host's name is held: nothing is made")
 	assert.NotContains(t, f.names(), "step-made")
 

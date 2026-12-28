@@ -18,7 +18,7 @@ import (
 	"time"
 	"unsafe"
 
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,8 +28,8 @@ import (
 )
 
 // TestOpNames pins the five names this client sends against zip's own
-// derivation from the route the forge registers. The address and the name are
-// one registration on the forge's side; this is what keeps them one on ours.
+// derivation from the route Hanzo Factory registers. The address and the name are
+// one registration on Factory's side; this is what keeps them one on ours.
 func TestOpNames(t *testing.T) {
 	for name, op := range map[string]string{
 		"register": "post_runner_register",
@@ -42,7 +42,7 @@ func TestOpNames(t *testing.T) {
 	}
 }
 
-// forgeDouble serves the five ops the way the forge does — typed, on the zip
+// forgeDouble serves the five ops the way Hanzo Factory does — typed, on the zip
 // app's op plane — so the exchange under test is a real encode, a real socket
 // and a real decode rather than a stand-in for one.
 func forgeDouble(t *testing.T) string {
@@ -59,36 +59,36 @@ func forgeDoubleAt(t *testing.T, addr string) string {
 	t.Helper()
 
 	app := zip.New(zip.Config{})
-	app.Post("/v1/runner/register", func(_ context.Context, in *forge.RegisterIn) (*forge.RegisterOut, error) {
+	app.Post("/v1/runner/register", func(_ context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
 		if in.Token != "Bearer iam-token" || in.UUID != "" {
 			return nil, zip.Errorf(401, "unregistered runner")
 		}
-		return &forge.RegisterOut{Runner: forge.Identity{
+		return &factory.RegisterOut{Runner: factory.Identity{
 			ID: 3, UUID: "3c921fce", Name: in.Name, Labels: in.Labels,
 		}}, nil
 	})
-	app.Post("/v1/runner/declare", func(_ context.Context, in *forge.DeclareIn) (*forge.DeclareOut, error) {
+	app.Post("/v1/runner/declare", func(_ context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
 		if err := seen(in.Credential); err != nil {
 			return nil, err
 		}
-		return &forge.DeclareOut{Runner: forge.Identity{UUID: in.UUID, Version: in.Version, Labels: in.Labels}}, nil
+		return &factory.DeclareOut{Runner: factory.Identity{UUID: in.UUID, Version: in.Version, Labels: in.Labels}}, nil
 	})
-	app.Post("/v1/runner/task", func(_ context.Context, in *forge.TaskIn) (*forge.TaskOut, error) {
+	app.Post("/v1/runner/task", func(_ context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
 		if err := seen(in.Credential); err != nil {
 			return nil, err
 		}
 		if in.Queue == 41 { // the queue has not moved: no work, and say where it stands
-			return &forge.TaskOut{Queue: 41}, nil
+			return &factory.TaskOut{Queue: 41}, nil
 		}
-		return &forge.TaskOut{Queue: in.Queue, Task: &forge.Task{
+		return &factory.TaskOut{Queue: in.Queue, Task: &factory.Task{
 			ID:       17,
 			Workflow: []byte("on: push"),
-			Context:  forge.Context{Repository: "hanzoai/git", Event: []byte(`{"ref":"refs/heads/main"}`)},
-			Secrets:  []forge.Pair{{Name: "GIT_TOKEN", Value: "t"}},
-			Needs:    []forge.Need{{Job: "build", Result: forge.Success, Outputs: []forge.Pair{{Name: "o", Value: "v"}}}},
+			Context:  factory.Context{Repository: "hanzoai/git", Event: []byte(`{"ref":"refs/heads/main"}`)},
+			Secrets:  []factory.Pair{{Name: "GIT_TOKEN", Value: "t"}},
+			Needs:    []factory.Need{{Job: "build", Result: factory.Success, Outputs: []factory.Pair{{Name: "o", Value: "v"}}}},
 		}}, nil
 	})
-	app.Post("/v1/runner/state", func(_ context.Context, in *forge.StateIn) (*forge.StateOut, error) {
+	app.Post("/v1/runner/state", func(_ context.Context, in *factory.StateIn) (*factory.StateOut, error) {
 		if err := seen(in.Credential); err != nil {
 			return nil, err
 		}
@@ -96,14 +96,14 @@ func forgeDoubleAt(t *testing.T, addr string) string {
 		for _, o := range in.Outputs {
 			stored = append(stored, o.Name)
 		}
-		return &forge.StateOut{State: in.State, Stored: stored}, nil
+		return &factory.StateOut{State: in.State, Stored: stored}, nil
 	})
-	app.Post("/v1/runner/log", func(_ context.Context, in *forge.LogIn) (*forge.LogOut, error) {
+	app.Post("/v1/runner/log", func(_ context.Context, in *factory.LogIn) (*factory.LogOut, error) {
 		if err := seen(in.Credential); err != nil {
 			return nil, err
 		}
 		// Echoed back, so the caller can prove a timestamp survived the wire.
-		return &forge.LogOut{Ack: in.Lines[0].Time}, nil
+		return &factory.LogOut{Ack: in.Lines[0].Time}, nil
 	})
 
 	stopped := make(chan error, 1)
@@ -115,7 +115,7 @@ func forgeDoubleAt(t *testing.T, addr string) string {
 	require.Eventually(t, func() bool {
 		select {
 		case err := <-stopped:
-			require.NoError(t, err, "the forge double stopped before it answered")
+			require.NoError(t, err, "the Factory test double stopped before it answered")
 		default:
 		}
 		c, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
@@ -128,7 +128,7 @@ func forgeDoubleAt(t *testing.T, addr string) string {
 	return "http://" + addr
 }
 
-func seen(c forge.Credential) error {
+func seen(c factory.Credential) error {
 	if c.UUID != "3c921fce" || c.Token != "Bearer iam-token" {
 		return zip.Errorf(401, "unregistered runner")
 	}
@@ -150,7 +150,7 @@ func TestForge(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, address, blank.Address())
 
-	out, err := blank.Register(ctx, &forge.RegisterIn{Name: "evo", Labels: []string{"self-hosted"}})
+	out, err := blank.Register(ctx, &factory.RegisterIn{Name: "evo", Labels: []string{"self-hosted"}})
 	require.NoError(t, err)
 	assert.Equal(t, "3c921fce", out.Runner.UUID)
 
@@ -158,31 +158,31 @@ func TestForge(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("the credential is presented without a caller filling it in", func(t *testing.T) {
-		got, err := f.Declare(ctx, &forge.DeclareIn{Version: "1.2.3", Labels: []string{"rocm"}})
+		got, err := f.Declare(ctx, &factory.DeclareIn{Version: "1.2.3", Labels: []string{"rocm"}})
 		require.NoError(t, err)
 		assert.Equal(t, "3c921fce", got.Runner.UUID)
 		assert.Equal(t, "1.2.3", got.Runner.Version)
 	})
 
 	t.Run("a task crosses whole", func(t *testing.T) {
-		got, err := f.Task(ctx, &forge.TaskIn{Queue: 42})
+		got, err := f.Task(ctx, &factory.TaskIn{Queue: 42})
 		require.NoError(t, err)
 		require.NotNil(t, got.Task)
 		assert.Equal(t, int64(17), got.Task.ID)
 		assert.Equal(t, "hanzoai/git", got.Task.Context.Repository)
 		assert.JSONEq(t, `{"ref":"refs/heads/main"}`, string(got.Task.Context.Event))
-		assert.Equal(t, []forge.Pair{{Name: "GIT_TOKEN", Value: "t"}}, got.Task.Secrets)
+		assert.Equal(t, []factory.Pair{{Name: "GIT_TOKEN", Value: "t"}}, got.Task.Secrets)
 		require.Len(t, got.Task.Needs, 1)
 		assert.Equal(t, "build", got.Task.Needs[0].Job)
-		assert.Equal(t, forge.Success, got.Task.Needs[0].Result)
-		assert.Equal(t, []forge.Pair{{Name: "o", Value: "v"}}, got.Task.Needs[0].Outputs)
+		assert.Equal(t, factory.Success, got.Task.Needs[0].Result)
+		assert.Equal(t, []factory.Pair{{Name: "o", Value: "v"}}, got.Task.Needs[0].Outputs)
 	})
 
-	// A forge with nothing queued answers, and a nil Task is how it says so.
+	// Factory with nothing queued answers, and a nil Task is how it says so.
 	// The wire rebuilds an all-zero struct pointer as nil, so a task must never
 	// be recognised by anything but this.
 	t.Run("no work is a nil task and not an error", func(t *testing.T) {
-		got, err := f.Task(ctx, &forge.TaskIn{Queue: 41})
+		got, err := f.Task(ctx, &factory.TaskIn{Queue: 41})
 		require.NoError(t, err)
 		require.NotNil(t, got)
 		assert.Nil(t, got.Task)
@@ -191,12 +191,12 @@ func TestForge(t *testing.T) {
 
 	t.Run("state carries outputs and reports what was stored", func(t *testing.T) {
 		started := time.Now().UnixNano()
-		got, err := f.State(ctx, &forge.StateIn{
-			State:   forge.State{ID: 17, Result: forge.Success, Started: started},
-			Outputs: []forge.Pair{{Name: "digest", Value: "sha256:1"}},
+		got, err := f.State(ctx, &factory.StateIn{
+			State:   factory.State{ID: 17, Result: factory.Success, Started: started},
+			Outputs: []factory.Pair{{Name: "digest", Value: "sha256:1"}},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, forge.Success, got.State.Result)
+		assert.Equal(t, factory.Success, got.State.Result)
 		assert.Equal(t, started, got.State.Started, "a timestamp must survive the wire exactly")
 		assert.Equal(t, []string{"digest"}, got.Stored)
 	})
@@ -205,15 +205,15 @@ func TestForge(t *testing.T) {
 	// millisecond timestamp would round every line the log viewer renders.
 	t.Run("a log line keeps its nanosecond", func(t *testing.T) {
 		at := time.Date(2026, 9, 6, 12, 0, 0, 123456789, time.UTC).UnixNano()
-		got, err := f.Log(ctx, &forge.LogIn{Task: 17, Lines: []forge.Line{{Time: at, Content: "hello"}}, Last: true})
+		got, err := f.Log(ctx, &factory.LogIn{Task: 17, Lines: []factory.Line{{Time: at, Content: "hello"}}, Last: true})
 		require.NoError(t, err)
 		assert.Equal(t, at, got.Ack)
 	})
 
-	t.Run("a refusal arrives as the status the forge chose", func(t *testing.T) {
+	t.Run("a refusal arrives as the status Hanzo Factory chose", func(t *testing.T) {
 		wrong, err := New(address, "3c921fce", account("stale"), false, 5*time.Second)
 		require.NoError(t, err)
-		_, err = wrong.Task(ctx, &forge.TaskIn{})
+		_, err = wrong.Task(ctx, &factory.TaskIn{})
 		require.Error(t, err)
 		var fault *zip.HTTPError
 		require.True(t, errors.As(err, &fault))
@@ -240,10 +240,10 @@ func TestOwn(t *testing.T) {
 	msg := []byte("runner-secretrefs/heads/main")
 	view := func(at, n int) string { return unsafe.String(&msg[at], n) }
 
-	out := &forge.TaskOut{Task: &forge.Task{
-		Context: forge.Context{Ref: view(13, 15), Event: msg[13:]},
-		Secrets: []forge.Pair{{Name: "GIT_TOKEN", Value: view(0, 13)}},
-		Needs:   []forge.Need{{Job: view(0, 6), Result: forge.Success}},
+	out := &factory.TaskOut{Task: &factory.Task{
+		Context: factory.Context{Ref: view(13, 15), Event: msg[13:]},
+		Secrets: []factory.Pair{{Name: "GIT_TOKEN", Value: view(0, 13)}},
+		Needs:   []factory.Need{{Job: view(0, 6), Result: factory.Success}},
 	}}
 	own(reflect.ValueOf(out).Elem())
 
@@ -256,7 +256,7 @@ func TestOwn(t *testing.T) {
 }
 
 // A declare that never left this host — no name resolved, no connection made —
-// is sent again, 2 s later and longer each time; the forge never saw it.
+// is sent again, 2 s later and longer each time; Hanzo Factory never saw it.
 func TestADeclareThatNeverLeftIsSentAgain(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -266,13 +266,13 @@ func TestADeclareThatNeverLeftIsSentAgain(t *testing.T) {
 	f, err := New("http://"+addr, "3c921fce", account("iam-token"), false, 5*time.Second)
 	require.NoError(t, err)
 	type result struct {
-		out *forge.DeclareOut
+		out *factory.DeclareOut
 		err error
 	}
 	done := make(chan result, 1)
 	start := time.Now()
 	go func() {
-		out, err := f.Declare(context.Background(), &forge.DeclareIn{Version: "1.2.3"})
+		out, err := f.Declare(context.Background(), &factory.DeclareIn{Version: "1.2.3"})
 		done <- result{out, err}
 	}()
 	time.Sleep(300 * time.Millisecond)
@@ -283,14 +283,14 @@ func TestADeclareThatNeverLeftIsSentAgain(t *testing.T) {
 	assert.GreaterOrEqual(t, time.Since(start), declareStep, "declared without waiting out a refused dial")
 }
 
-// A declare the forge answered, or one sent whose answer did not come, is not
-// sent again: the forge may have acted on it.
+// A declare Hanzo Factory answered, or one sent whose answer did not come, is not
+// sent again: Hanzo Factory may have acted on it.
 func TestADeclareThatWasSentIsNotSentAgain(t *testing.T) {
 	t.Run("an answer", func(t *testing.T) {
 		f, err := New(forgeDouble(t), "3c921fce", account("stale"), false, 5*time.Second)
 		require.NoError(t, err)
 		start := time.Now()
-		_, err = f.Declare(context.Background(), &forge.DeclareIn{Version: "1.2.3"})
+		_, err = f.Declare(context.Background(), &factory.DeclareIn{Version: "1.2.3"})
 		var fault *zip.HTTPError
 		require.ErrorAs(t, err, &fault)
 		assert.Equal(t, 401, fault.Status)
@@ -314,7 +314,7 @@ func TestADeclareThatWasSentIsNotSentAgain(t *testing.T) {
 		f, err := New("http://"+l.Addr().String(), "3c921fce", account("iam-token"), false, 300*time.Millisecond)
 		require.NoError(t, err)
 		start := time.Now()
-		_, err = f.Declare(context.Background(), &forge.DeclareIn{Version: "1.2.3"})
+		_, err = f.Declare(context.Background(), &factory.DeclareIn{Version: "1.2.3"})
 		require.Error(t, err)
 		assert.Less(t, time.Since(start), declareStep, "a declare that was sent waited to be sent again")
 		assert.Equal(t, int32(1), got.Load())
@@ -346,34 +346,34 @@ func TestUnsentIsTheErrorsType(t *testing.T) {
 func forgeDoubleUnix(t *testing.T, sockPath string) {
 	t.Helper()
 	app := zip.New(zip.Config{DisableStartupMessage: true})
-	app.Post("/v1/runner/register", func(_ context.Context, in *forge.RegisterIn) (*forge.RegisterOut, error) {
+	app.Post("/v1/runner/register", func(_ context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
 		if in.Token != "Bearer brokered" || in.UUID != "" {
 			return nil, zip.Errorf(401, "unregistered runner")
 		}
-		return &forge.RegisterOut{Runner: forge.Identity{
+		return &factory.RegisterOut{Runner: factory.Identity{
 			ID: 3, UUID: "3c921fce", Name: in.Name, Labels: in.Labels,
 		}}, nil
 	})
-	app.Post("/v1/runner/declare", func(_ context.Context, in *forge.DeclareIn) (*forge.DeclareOut, error) {
+	app.Post("/v1/runner/declare", func(_ context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
 		if in.UUID != "3c921fce" || in.Token != "Bearer brokered" {
 			return nil, zip.Errorf(401, "unregistered runner")
 		}
-		return &forge.DeclareOut{Runner: forge.Identity{UUID: in.UUID, Version: in.Version, Labels: in.Labels}}, nil
+		return &factory.DeclareOut{Runner: factory.Identity{UUID: in.UUID, Version: in.Version, Labels: in.Labels}}, nil
 	})
-	app.Post("/v1/runner/task", func(_ context.Context, in *forge.TaskIn) (*forge.TaskOut, error) {
+	app.Post("/v1/runner/task", func(_ context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
 		if in.UUID != "3c921fce" || in.Token != "Bearer brokered" {
 			return nil, zip.Errorf(401, "unregistered runner")
 		}
-		return &forge.TaskOut{Queue: in.Queue, Task: &forge.Task{
+		return &factory.TaskOut{Queue: in.Queue, Task: &factory.Task{
 			ID:      17,
-			Context: forge.Context{Repository: "hanzoai/runner"},
+			Context: factory.Context{Repository: "hanzoai/runner"},
 		}}, nil
 	})
-	app.Post("/v1/runner/state", func(_ context.Context, in *forge.StateIn) (*forge.StateOut, error) {
-		return &forge.StateOut{State: in.State, Stored: []string{"digest"}}, nil
+	app.Post("/v1/runner/state", func(_ context.Context, in *factory.StateIn) (*factory.StateOut, error) {
+		return &factory.StateOut{State: in.State, Stored: []string{"digest"}}, nil
 	})
-	app.Post("/v1/runner/log", func(_ context.Context, in *forge.LogIn) (*forge.LogOut, error) {
-		return &forge.LogOut{Ack: in.Lines[0].Time}, nil
+	app.Post("/v1/runner/log", func(_ context.Context, in *factory.LogIn) (*factory.LogOut, error) {
+		return &factory.LogOut{Ack: in.Lines[0].Time}, nil
 	})
 	require.NoError(t, app.Build())
 
@@ -404,28 +404,28 @@ func TestForgeViaZapUnixSocket(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "https://factory.hanzo.ai", blank.Address())
 
-			reg, err := blank.Register(ctx, &forge.RegisterIn{Name: "uds-runner", Labels: []string{"linux-amd64"}})
+			reg, err := blank.Register(ctx, &factory.RegisterIn{Name: "uds-runner", Labels: []string{"linux-amd64"}})
 			require.NoError(t, err)
 			assert.Equal(t, "3c921fce", reg.Runner.UUID)
 
 			f, err := New("https://factory.hanzo.ai", reg.Runner.UUID, Brokered{}, false, 5*time.Second)
 			require.NoError(t, err)
 
-			decl, err := f.Declare(ctx, &forge.DeclareIn{Version: "9.2.2", Labels: []string{"linux-amd64"}})
+			decl, err := f.Declare(ctx, &factory.DeclareIn{Version: "9.2.2", Labels: []string{"linux-amd64"}})
 			require.NoError(t, err)
 			assert.Equal(t, "3c921fce", decl.Runner.UUID)
 
-			got, err := f.Task(ctx, &forge.TaskIn{Queue: 5})
+			got, err := f.Task(ctx, &factory.TaskIn{Queue: 5})
 			require.NoError(t, err)
 			require.NotNil(t, got.Task)
 			assert.Equal(t, int64(17), got.Task.ID)
 
-			st, err := f.State(ctx, &forge.StateIn{State: forge.State{ID: 17, Result: forge.Success}})
+			st, err := f.State(ctx, &factory.StateIn{State: factory.State{ID: 17, Result: factory.Success}})
 			require.NoError(t, err)
 			assert.Equal(t, []string{"digest"}, st.Stored)
 
 			at := time.Date(2026, 12, 28, 2, 0, 0, 123456789, time.UTC).UnixNano()
-			logged, err := f.Log(ctx, &forge.LogIn{Task: 17, Lines: []forge.Line{{Time: at, Content: "uds"}}, Last: true})
+			logged, err := f.Log(ctx, &factory.LogIn{Task: 17, Lines: []factory.Line{{Time: at, Content: "uds"}}, Last: true})
 			require.NoError(t, err)
 			assert.Equal(t, at, logged.Ack)
 		})
@@ -443,13 +443,13 @@ func TestForgeViaZapUnixDeclareRetriesMissingSocket(t *testing.T) {
 	require.NoError(t, err)
 
 	type result struct {
-		out *forge.DeclareOut
+		out *factory.DeclareOut
 		err error
 	}
 	done := make(chan result, 1)
 	start := time.Now()
 	go func() {
-		out, err := f.Declare(context.Background(), &forge.DeclareIn{Version: "9.2.2"})
+		out, err := f.Declare(context.Background(), &factory.DeclareIn{Version: "9.2.2"})
 		done <- result{out, err}
 	}()
 	time.Sleep(300 * time.Millisecond)

@@ -11,10 +11,10 @@ import (
 	"github.com/hanzoai/act/model"
 
 	"go.yaml.in/yaml/v4"
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 )
 
-func generateWorkflow(task *forge.Task) (*model.Workflow, string, error) {
+func generateWorkflow(task *factory.Task) (*model.Workflow, string, error) {
 	workflow, err := model.ReadWorkflow(bytes.NewReader(task.Workflow))
 	if err != nil {
 		return nil, "", err

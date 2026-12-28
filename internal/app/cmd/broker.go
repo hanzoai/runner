@@ -28,7 +28,7 @@ type brokerArgs struct {
 
 // runBroker serves the binary ZAP runner protocol to the runner beside it, as the owner the jobs
 // are billed to. It is the only process that holds the owner's runner credential, so the
-// runner, and the steps that run as it, hold none. The environment names the forge
+// runner, and the steps that run as it, hold none. The environment names Hanzo Factory
 // (RUNNER_INSTANCE_URL or RUNNER_URL) and the credential (HANZO_IAM_ISSUER and
 // HANZO_IAM_ASSERTION, the file it is in). A pod's broker is for the one job the pod was
 // started for (HANZO_RUNNER_JOB); a host's (--host) is for the owner named in RUNNER_OWNER, under

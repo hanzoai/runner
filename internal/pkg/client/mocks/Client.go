@@ -10,7 +10,7 @@ import (
 	"context"
 
 	"github.com/stretchr/testify/mock"
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 )
 
 type Client struct {
@@ -43,22 +43,22 @@ func answer[In, Out any](m *Client, opName string, ctx context.Context, in *In) 
 	return out, ret.Error(1)
 }
 
-func (m *Client) Register(ctx context.Context, in *forge.RegisterIn) (*forge.RegisterOut, error) {
-	return answer[forge.RegisterIn, forge.RegisterOut](m, "Register", ctx, in)
+func (m *Client) Register(ctx context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
+	return answer[factory.RegisterIn, factory.RegisterOut](m, "Register", ctx, in)
 }
 
-func (m *Client) Declare(ctx context.Context, in *forge.DeclareIn) (*forge.DeclareOut, error) {
-	return answer[forge.DeclareIn, forge.DeclareOut](m, "Declare", ctx, in)
+func (m *Client) Declare(ctx context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
+	return answer[factory.DeclareIn, factory.DeclareOut](m, "Declare", ctx, in)
 }
 
-func (m *Client) Task(ctx context.Context, in *forge.TaskIn) (*forge.TaskOut, error) {
-	return answer[forge.TaskIn, forge.TaskOut](m, "Task", ctx, in)
+func (m *Client) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
+	return answer[factory.TaskIn, factory.TaskOut](m, "Task", ctx, in)
 }
 
-func (m *Client) State(ctx context.Context, in *forge.StateIn) (*forge.StateOut, error) {
-	return answer[forge.StateIn, forge.StateOut](m, "State", ctx, in)
+func (m *Client) State(ctx context.Context, in *factory.StateIn) (*factory.StateOut, error) {
+	return answer[factory.StateIn, factory.StateOut](m, "State", ctx, in)
 }
 
-func (m *Client) Log(ctx context.Context, in *forge.LogIn) (*forge.LogOut, error) {
-	return answer[forge.LogIn, forge.LogOut](m, "Log", ctx, in)
+func (m *Client) Log(ctx context.Context, in *factory.LogIn) (*factory.LogOut, error) {
+	return answer[factory.LogIn, factory.LogOut](m, "Log", ctx, in)
 }

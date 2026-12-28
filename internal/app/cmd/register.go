@@ -21,7 +21,7 @@ import (
 	"github.com/mattn/go-isatty"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 )
 
 // runRegister registers a runner to the server
@@ -319,8 +319,8 @@ func registerNoInteractive(ctx context.Context, configFile string, regArgs *regi
 var waitForBroker func(context.Context, string) error
 
 func doRegister(ctx context.Context, cfg *config.Config, inputs *registerInputs) error {
-	// The runner is its owner's, with the runner credential IAM issued to that owner: the
-	// forge keeps no secret of its own for it, and this file holds none.
+	// The runner is its owner's, with the runner credential IAM issued to that owner:
+	// Hanzo Factory keeps no secret of its own for it, and this file holds none.
 	account, err := client.TokensFromEnv()
 	if err != nil {
 		return err
@@ -339,7 +339,7 @@ func doRegister(ctx context.Context, cfg *config.Config, inputs *registerInputs)
 		}
 	}
 	// A runner that registers again under its name is the same runner only when it presents the
-	// handle the forge gave it: the name alone is not one.
+	// handle Hanzo Factory gave it: the name alone is not one.
 	var uuid string
 	if held, err := config.LoadRegistration(cfg.Runner.File); err == nil && held.Name == inputs.RunnerName {
 		uuid = held.UUID
@@ -362,9 +362,9 @@ func doRegister(ctx context.Context, cfg *config.Config, inputs *registerInputs)
 		ls[i] = l.Name
 	}
 	// register new runner.
-	// Registering is also the reachability check: nothing else has to prove the
-	// forge is there first.
-	out, err := cli.Register(ctx, &forge.RegisterIn{
+	// Registering is also the reachability check: nothing else has to prove
+	// Hanzo Factory is there first.
+	out, err := cli.Register(ctx, &factory.RegisterIn{
 		Name:      reg.Name,
 		Version:   ver.Version(),
 		Labels:    ls,

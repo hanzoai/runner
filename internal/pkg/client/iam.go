@@ -21,13 +21,13 @@ import (
 
 // Tokens gives the IAM access token a runner presents, fresh for the moment of the
 // call. The runner is its owner's: the token is a person's, narrowed to the `runner`
-// scope, and what the forge lets it do is serve the repositories of that owner.
+// scope, and what Hanzo Factory lets it do is serve the repositories of that owner.
 type Tokens interface {
 	Token(ctx context.Context) (string, error)
 }
 
 // leeway is how long before a token expires that a new one is asked for, so a token
-// never lapses between being chosen and being read by the forge.
+// never lapses between being chosen and being read by Hanzo Factory.
 const leeway = time.Minute
 
 // Account is the runner credential of one owner, a person or an organization, issued to
@@ -50,7 +50,7 @@ type Account struct {
 
 // AccountFromEnv reads the credential from HANZO_IAM_ISSUER and HANZO_IAM_ASSERTION (the
 // file it is in), and the audience the token is asked for from HANZO_IAM_AUDIENCE: the
-// forge's own client id, hanzo-git, when unset.
+// Factory's own client id, hanzo-git, when unset.
 func AccountFromEnv() (*Account, error) { return accountFromEnv(false) }
 
 // HostAccountFromEnv is AccountFromEnv for a host's broker, whose steps run as the runner's user and

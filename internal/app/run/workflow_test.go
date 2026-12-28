@@ -11,12 +11,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 )
 
 func Test_generateWorkflow(t *testing.T) {
 	type args struct {
-		task *forge.Task
+		task *factory.Task
 	}
 	tests := []struct {
 		name    string
@@ -28,7 +28,7 @@ func Test_generateWorkflow(t *testing.T) {
 		{
 			name: "has needs",
 			args: args{
-				task: &forge.Task{
+				task: &factory.Task{
 					Workflow: []byte(`
 name: Build and deploy
 on: push
@@ -42,16 +42,16 @@ jobs:
       - run: ./deploy --build ${{ needs.job1.outputs.output1 }}
       - run: ./deploy --build ${{ needs.job2.outputs.output2 }}
 `),
-					Needs: []forge.Need{
+					Needs: []factory.Need{
 						{
 							Job:     "job1",
-							Outputs: []forge.Pair{{Name: "output1", Value: "output1 value"}},
-							Result:  forge.Success,
+							Outputs: []factory.Pair{{Name: "output1", Value: "output1 value"}},
+							Result:  factory.Success,
 						},
 						{
 							Job:     "job2",
-							Outputs: []forge.Pair{{Name: "output2", Value: "output2 value"}},
-							Result:  forge.Success,
+							Outputs: []factory.Pair{{Name: "output2", Value: "output2 value"}},
+							Result:  factory.Success,
 						},
 					},
 				},
@@ -65,7 +65,7 @@ jobs:
 		{
 			name: "no needs",
 			args: args{
-				task: &forge.Task{
+				task: &factory.Task{
 					Workflow: []byte(`
 name: Simple workflow
 on: push
@@ -91,7 +91,7 @@ jobs:
 		{
 			name: "needs list",
 			args: args{
-				task: &forge.Task{
+				task: &factory.Task{
 					Workflow: []byte(`
 name: Workflow with list needs
 on: push
@@ -103,14 +103,14 @@ jobs:
     steps:
       - run: echo "deploying"
 `),
-					Needs: []forge.Need{
-						{Job: "build", Result: forge.Success},
+					Needs: []factory.Need{
+						{Job: "build", Result: factory.Success},
 						{
 							Job:     "test",
-							Outputs: []forge.Pair{{Name: "coverage", Value: "80%"}},
-							Result:  forge.Success,
+							Outputs: []factory.Pair{{Name: "coverage", Value: "80%"}},
+							Result:  factory.Success,
 						},
-						{Job: "lint", Result: forge.Failure},
+						{Job: "lint", Result: factory.Failure},
 					},
 				},
 			},
@@ -127,7 +127,7 @@ jobs:
 		{
 			name: "workflow env and defaults",
 			args: args{
-				task: &forge.Task{
+				task: &factory.Task{
 					Workflow: []byte(`
 name: Complex workflow
 on:
@@ -169,7 +169,7 @@ jobs:
 		{
 			name: "job with container and services",
 			args: args{
-				task: &forge.Task{
+				task: &factory.Task{
 					Workflow: []byte(`
 name: Integration tests
 on: push
@@ -201,7 +201,7 @@ jobs:
 		{
 			name: "job with matrix strategy",
 			args: args{
-				task: &forge.Task{
+				task: &factory.Task{
 					Workflow: []byte(`
 name: Matrix build
 on: push
@@ -231,7 +231,7 @@ jobs:
 		{
 			name: "special yaml characters in values",
 			args: args{
-				task: &forge.Task{
+				task: &factory.Task{
 					Workflow: []byte("name: \"Special: characters & test\"\non: push\n\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'echo \"hello: world\"'\n      - run: 'echo \"quotes & ampersands\"'\n      - run: |\n          echo \"multiline\"\n          echo \"script\"\n"),
 					Needs:    nil,
 				},
@@ -247,7 +247,7 @@ jobs:
 		{
 			name: "invalid yaml",
 			args: args{
-				task: &forge.Task{
+				task: &factory.Task{
 					Workflow: []byte(`
 name: Bad workflow
 on: push

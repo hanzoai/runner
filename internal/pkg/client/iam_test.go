@@ -128,7 +128,7 @@ func TestAccountNeedsTheIssuerAndTheCredentialToBeNamed(t *testing.T) {
 	assert.Contains(t, err.Error(), "HANZO_IAM_ISSUER")
 }
 
-// THE CONTAINER THAT RUNS THE JOB HOLDS NO CREDENTIAL. It reaches the forge through the pod's
+// THE CONTAINER THAT RUNS THE JOB HOLDS NO CREDENTIAL. It reaches Hanzo Factory through the pod's
 // broker, which holds the owner's credential; a runner told of a broker and handed a credential
 // as well is a pod built wrong, and is refused rather than quietly holding both.
 func TestARunnerThroughABrokerHoldsNoCredential(t *testing.T) {

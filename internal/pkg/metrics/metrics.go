@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 )
 
 // Namespace is the Prometheus metric prefix for all runner metrics.
@@ -40,16 +40,16 @@ const (
 
 var callDurationBuckets = []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5}
 
-// ResultToStatusLabel maps a forge.Result to the "status" label value used on job metrics.
-func ResultToStatusLabel(r forge.Result) string {
+// ResultToStatusLabel maps a factory.Result to the "status" label value used on job metrics.
+func ResultToStatusLabel(r factory.Result) string {
 	switch r {
-	case forge.Success:
+	case factory.Success:
 		return LabelStatusSuccess
-	case forge.Failure:
+	case factory.Failure:
 		return LabelStatusFailure
-	case forge.Cancelled:
+	case factory.Cancelled:
 		return LabelStatusCancelled
-	case forge.Skipped:
+	case factory.Skipped:
 		return LabelStatusSkipped
 	default:
 		return LabelStatusUnknown
@@ -409,7 +409,7 @@ var (
 
 	ClientErrors = newCounterVec(
 		Namespace+"_client_errors_total",
-		"Total failed calls to the forge, by operation.",
+		"Total failed calls to Hanzo Factory, by operation.",
 		[]string{"op"},
 	)
 

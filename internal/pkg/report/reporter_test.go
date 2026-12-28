@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	forge "hanzo.ai/git/modules/actions/runner"
+	factory "hanzo.ai/git/modules/actions/runner"
 )
 
 func TestReporter_parseLine(t *testing.T) {
@@ -161,17 +161,17 @@ func TestReporter_parseLine(t *testing.T) {
 func TestReporter_Fire(t *testing.T) {
 	t.Run("ignore command lines", func(t *testing.T) {
 		client := mocks.NewClient(t)
-		client.On("Log", mock.Anything, mock.Anything).Return(func(_ context.Context, in *forge.LogIn) (*forge.LogOut, error) {
+		client.On("Log", mock.Anything, mock.Anything).Return(func(_ context.Context, in *factory.LogIn) (*factory.LogOut, error) {
 			t.Logf("Received logs: index %d, %d rows", in.Index, len(in.Lines))
-			return &forge.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
+			return &factory.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
 		})
-		client.On("State", mock.Anything, mock.Anything).Return(func(_ context.Context, in *forge.StateIn) (*forge.StateOut, error) {
+		client.On("State", mock.Anything, mock.Anything).Return(func(_ context.Context, in *factory.StateIn) (*factory.StateOut, error) {
 			t.Logf("Received state: task %d, result %q", in.State.ID, in.State.Result)
-			return &forge.StateOut{}, nil
+			return &factory.StateOut{}, nil
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		cfg, _ := config.LoadDefault("")
-		reporter := NewReporter(ctx, cancel, client, &forge.Task{}, cfg)
+		reporter := NewReporter(ctx, cancel, client, &factory.Task{}, cfg)
 		reporter.RunDaemon()
 		defer func() {
 			require.NoError(t, reporter.Close(""))
@@ -197,14 +197,14 @@ func TestReporter_Fire(t *testing.T) {
 			"raw_output": true,
 			"stepResult": "failure",
 		}}))
-		assert.Equal(t, forge.Pending, reporter.state.Steps[0].Result)
+		assert.Equal(t, factory.Pending, reporter.state.Steps[0].Result)
 		require.NoError(t, reporter.Fire(&log.Entry{Message: "step result", Data: map[string]any{
 			"stage":      "Main",
 			"stepNumber": 0,
 			"raw_output": true,
 			"stepResult": "success",
 		}}))
-		assert.Equal(t, forge.Success, reporter.state.Steps[0].Result)
+		assert.Equal(t, factory.Success, reporter.state.Steps[0].Result)
 
 		assert.Equal(t, int64(5), reporter.state.Steps[0].LogLength)
 	})
@@ -223,27 +223,27 @@ func TestReporter_EphemeralRunnerDeletion(t *testing.T) {
 
 	client := mocks.NewClient(t)
 	client.On("Log", mock.Anything, mock.Anything).Return(
-		func(_ context.Context, in *forge.LogIn) (*forge.LogOut, error) {
+		func(_ context.Context, in *factory.LogIn) (*factory.LogOut, error) {
 			if runnerDeleted {
 				return nil, errors.New("runner has been deleted")
 			}
-			return &forge.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
+			return &factory.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
 		},
 	)
 	client.On("State", mock.Anything, mock.Anything).Maybe().Return(
-		func(_ context.Context, in *forge.StateIn) (*forge.StateOut, error) {
+		func(_ context.Context, in *factory.StateIn) (*factory.StateOut, error) {
 			// Server deletes ephemeral runner when it receives a completed state
-			if in.State.Result != forge.Pending {
+			if in.State.Result != factory.Pending {
 				runnerDeleted = true
 			}
-			return &forge.StateOut{}, nil
+			return &factory.StateOut{}, nil
 		},
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cfg, _ := config.LoadDefault("")
-	reporter := NewReporter(ctx, cancel, client, &forge.Task{}, cfg)
+	reporter := NewReporter(ctx, cancel, client, &factory.Task{}, cfg)
 	reporter.ResetSteps(1)
 
 	// Fire a log entry to create pending data
@@ -260,12 +260,12 @@ func TestReporter_EphemeralRunnerDeletion(t *testing.T) {
 	reporter.stateMu.Lock()
 	reporter.closed = true
 	for i := range reporter.state.Steps {
-		if reporter.state.Steps[i].Result == forge.Pending {
-			reporter.state.Steps[i].Result = forge.Cancelled
+		if reporter.state.Steps[i].Result == factory.Pending {
+			reporter.state.Steps[i].Result = factory.Cancelled
 		}
 	}
-	reporter.state.Result = forge.Failure
-	reporter.logLines = append(reporter.logLines, forge.Line{
+	reporter.state.Result = factory.Failure
+	reporter.logLines = append(reporter.logLines, factory.Line{
 		Time:    time.Now().UnixNano(),
 		Content: "Early termination",
 	})
@@ -291,19 +291,19 @@ func TestReporter_EphemeralRunnerDeletion(t *testing.T) {
 func TestReporter_RunDaemonClose_Race(t *testing.T) {
 	client := mocks.NewClient(t)
 	client.On("Log", mock.Anything, mock.Anything).Return(
-		func(_ context.Context, in *forge.LogIn) (*forge.LogOut, error) {
-			return &forge.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
+		func(_ context.Context, in *factory.LogIn) (*factory.LogOut, error) {
+			return &factory.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
 		},
 	)
 	client.On("State", mock.Anything, mock.Anything).Return(
-		func(_ context.Context, in *forge.StateIn) (*forge.StateOut, error) {
-			return &forge.StateOut{}, nil
+		func(_ context.Context, in *factory.StateIn) (*factory.StateOut, error) {
+			return &factory.StateOut{}, nil
 		},
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cfg, _ := config.LoadDefault("")
-	reporter := NewReporter(ctx, cancel, client, &forge.Task{}, cfg)
+	reporter := NewReporter(ctx, cancel, client, &factory.Task{}, cfg)
 	reporter.ResetSteps(1)
 
 	// Start the daemon loop — RunDaemon spawns a goroutine internally.
@@ -322,14 +322,14 @@ func TestReporter_MaxLatencyTimer(t *testing.T) {
 
 	client := mocks.NewClient(t)
 	client.On("Log", mock.Anything, mock.Anything).Return(
-		func(_ context.Context, in *forge.LogIn) (*forge.LogOut, error) {
+		func(_ context.Context, in *factory.LogIn) (*factory.LogOut, error) {
 			updateLogCalls.Add(1)
-			return &forge.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
+			return &factory.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
 		},
 	)
 	client.On("State", mock.Anything, mock.Anything).Maybe().Return(
-		func(_ context.Context, _ *forge.StateIn) (*forge.StateOut, error) {
-			return &forge.StateOut{}, nil
+		func(_ context.Context, _ *factory.StateIn) (*factory.StateOut, error) {
+			return &factory.StateOut{}, nil
 		},
 	)
 
@@ -340,7 +340,7 @@ func TestReporter_MaxLatencyTimer(t *testing.T) {
 	cfg.Runner.LogReportMaxLatency = 100 * time.Millisecond
 	cfg.Runner.LogReportBatchSize = 1000 // won't trigger batch flush
 
-	reporter := NewReporter(ctx, cancel, client, &forge.Task{}, cfg)
+	reporter := NewReporter(ctx, cancel, client, &factory.Task{}, cfg)
 	reporter.ResetSteps(1)
 	reporter.RunDaemon()
 	defer func() {
@@ -364,14 +364,14 @@ func TestReporter_BatchSizeFlush(t *testing.T) {
 
 	client := mocks.NewClient(t)
 	client.On("Log", mock.Anything, mock.Anything).Return(
-		func(_ context.Context, in *forge.LogIn) (*forge.LogOut, error) {
+		func(_ context.Context, in *factory.LogIn) (*factory.LogOut, error) {
 			updateLogCalls.Add(1)
-			return &forge.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
+			return &factory.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
 		},
 	)
 	client.On("State", mock.Anything, mock.Anything).Maybe().Return(
-		func(_ context.Context, _ *forge.StateIn) (*forge.StateOut, error) {
-			return &forge.StateOut{}, nil
+		func(_ context.Context, _ *factory.StateIn) (*factory.StateOut, error) {
+			return &factory.StateOut{}, nil
 		},
 	)
 
@@ -383,7 +383,7 @@ func TestReporter_BatchSizeFlush(t *testing.T) {
 	cfg.Runner.LogReportMaxLatency = 10 * time.Second
 	cfg.Runner.LogReportBatchSize = 5
 
-	reporter := NewReporter(ctx, cancel, client, &forge.Task{}, cfg)
+	reporter := NewReporter(ctx, cancel, client, &factory.Task{}, cfg)
 	reporter.ResetSteps(1)
 	reporter.RunDaemon()
 	defer func() {
@@ -414,21 +414,21 @@ func TestReporter_StateChangedNotLostDuringReport(t *testing.T) {
 
 	client := mocks.NewClient(t)
 	client.On("State", mock.Anything, mock.Anything).Return(
-		func(_ context.Context, _ *forge.StateIn) (*forge.StateOut, error) {
+		func(_ context.Context, _ *factory.StateIn) (*factory.StateOut, error) {
 			n := updateTaskCalls.Add(1)
 			if n == 1 {
 				// Signal that the first UpdateTask is in flight, then block until released.
 				close(inFlight)
 				<-release
 			}
-			return &forge.StateOut{}, nil
+			return &factory.StateOut{}, nil
 		},
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cfg, _ := config.LoadDefault("")
-	reporter := NewReporter(ctx, cancel, client, &forge.Task{}, cfg)
+	reporter := NewReporter(ctx, cancel, client, &factory.Task{}, cfg)
 	reporter.ResetSteps(2)
 
 	// Mark stateChanged=true so the first ReportState proceeds to UpdateTask.
@@ -475,19 +475,19 @@ func TestReporter_StateChangedRestoredOnError(t *testing.T) {
 
 	client := mocks.NewClient(t)
 	client.On("State", mock.Anything, mock.Anything).Return(
-		func(_ context.Context, _ *forge.StateIn) (*forge.StateOut, error) {
+		func(_ context.Context, _ *factory.StateIn) (*factory.StateOut, error) {
 			n := updateTaskCalls.Add(1)
 			if n == 1 {
 				return nil, errors.New("transient network error")
 			}
-			return &forge.StateOut{}, nil
+			return &factory.StateOut{}, nil
 		},
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cfg, _ := config.LoadDefault("")
-	reporter := NewReporter(ctx, cancel, client, &forge.Task{}, cfg)
+	reporter := NewReporter(ctx, cancel, client, &factory.Task{}, cfg)
 	reporter.ResetSteps(1)
 
 	reporter.stateMu.Lock()
@@ -514,14 +514,14 @@ func TestReporter_StateNotifyFlush(t *testing.T) {
 
 	client := mocks.NewClient(t)
 	client.On("Log", mock.Anything, mock.Anything).Maybe().Return(
-		func(_ context.Context, in *forge.LogIn) (*forge.LogOut, error) {
-			return &forge.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
+		func(_ context.Context, in *factory.LogIn) (*factory.LogOut, error) {
+			return &factory.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
 		},
 	)
 	client.On("State", mock.Anything, mock.Anything).Return(
-		func(_ context.Context, _ *forge.StateIn) (*forge.StateOut, error) {
+		func(_ context.Context, _ *factory.StateIn) (*factory.StateOut, error) {
 			updateTaskCalls.Add(1)
-			return &forge.StateOut{}, nil
+			return &factory.StateOut{}, nil
 		},
 	)
 
@@ -532,7 +532,7 @@ func TestReporter_StateNotifyFlush(t *testing.T) {
 	cfg, _ := config.LoadDefault("")
 	cfg.Runner.StateReportInterval = 10 * time.Second
 
-	reporter := NewReporter(ctx, cancel, client, &forge.Task{}, cfg)
+	reporter := NewReporter(ctx, cancel, client, &factory.Task{}, cfg)
 	reporter.ResetSteps(1)
 	reporter.RunDaemon()
 	defer func() {
@@ -562,9 +562,9 @@ func TestReporter_StateHeartbeat(t *testing.T) {
 
 	client := mocks.NewClient(t)
 	client.On("State", mock.Anything, mock.Anything).Return(
-		func(_ context.Context, _ *forge.StateIn) (*forge.StateOut, error) {
+		func(_ context.Context, _ *factory.StateIn) (*factory.StateOut, error) {
 			updateTaskCalls.Add(1)
-			return &forge.StateOut{}, nil
+			return &factory.StateOut{}, nil
 		},
 	)
 
@@ -572,7 +572,7 @@ func TestReporter_StateHeartbeat(t *testing.T) {
 	defer cancel()
 	cfg, _ := config.LoadDefault("")
 	cfg.Runner.StateReportInterval = 50 * time.Millisecond
-	reporter := NewReporter(ctx, cancel, client, &forge.Task{}, cfg)
+	reporter := NewReporter(ctx, cancel, client, &factory.Task{}, cfg)
 	reporter.ResetSteps(1)
 
 	// First call has no prior report — sends to seed lastReportedAt.

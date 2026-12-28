@@ -38,7 +38,7 @@ func Execute(ctx context.Context) {
 	registerCmd.Flags().StringVar(&regArgs.InstanceAddr, "instance", "", "Hanzo Factory instance address")
 	registerCmd.Flags().StringVar(&regArgs.RunnerName, "name", "", "Runner name")
 	registerCmd.Flags().StringVar(&regArgs.Labels, "labels", "", "Runner tags, comma separated")
-	registerCmd.Flags().StringVar(&regArgs.Owner, "owner", "", "The organization the runner is for, by its name on the forge; the credential's own person when unset")
+	registerCmd.Flags().StringVar(&regArgs.Owner, "owner", "", "The organization the runner is for, by its name on Hanzo Factory; the credential's own person when unset")
 	registerCmd.Flags().BoolVar(&regArgs.Ephemeral, "ephemeral", false, "Configure the runner to be ephemeral and only ever be able to pick a single job (stricter than --once)")
 	rootCmd.AddCommand(registerCmd)
 
