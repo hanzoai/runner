@@ -57,4 +57,4 @@ go test -count=1 ./...
 
 ## License
 
-Dual-licensed `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`) per HIP-0137.
+MIT. Derived from act_runner: `LICENSE` is its licence and `NOTICE` names what came from where.

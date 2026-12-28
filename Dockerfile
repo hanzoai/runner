@@ -144,7 +144,7 @@ ENV PATH=/home/sandbox/.local/bin:/usr/local/go/bin:/usr/local/bin:/bin \
 LABEL org.opencontainers.image.title="Hanzo OS Unified Native Runner" \
       org.opencontainers.image.vendor="Hanzo AI" \
       org.opencontainers.image.source="https://factory.hanzo.ai/hanzoai/runner" \
-      org.opencontainers.image.licenses="MIT OR Apache-2.0" \
+      org.opencontainers.image.licenses="MIT" \
       ai.hanzo.os.class="runner" \
       ai.hanzo.vm.runtime="hanzo-vm"
 
