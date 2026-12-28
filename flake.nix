@@ -180,6 +180,7 @@ EOF
               caCertificates
               ociRegistriesConfig
             ];
+            ignoreCollisions = true;
             pathsToLink = [ "/bin" "/usr" "/lib" "/share" "/etc" "/include" ];
             # Cargo uses CMake for boring-sys and libclang for bindgen on both architectures.
             postBuild = ''
