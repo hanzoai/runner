@@ -84,6 +84,10 @@ for forbidden in "$plain_http" "$svc_cluster" "$svc_hanzo" "$legacy_git_runner";
     fail "scripts/hanzo-runner-init.sh contains forbidden token '$forbidden'"
   fi
 done
+if grep -Eq '^[[:space:]]*sleep[[:space:]]+[0-9"$]' "$runner_init"; then
+  fail "scripts/hanzo-runner-init.sh must not contain sleep-based polling loops"
+fi
+echo "ok: zero sleep-based polling loops in scripts/hanzo-runner-init.sh"
 
 rtmp=$(mktemp -d "${TMPDIR:-/tmp}/test-hanzo-runner.XXXXXX") || exit 1
 trap 'rm -rf "$rtmp"' EXIT HUP INT TERM
@@ -122,7 +126,8 @@ grep -Fq "SUB=oci-push" "$rtmp/oci.out" || fail "oci-push subcommand dispatch fa
 echo "ok: native runner oci-push subcommand dispatch verified"
 
 # CI runner execution (:host labels + --once ephemeral + bounded GOFLAGS/CARGO_BUILD_JOBS)
-MOCK_OUT="$rtmp/ci.out" HOME="$rtmp/home" TMPDIR="$rtmp/tmp" \
+env -u GOFLAGS -u CARGO_BUILD_JOBS \
+  MOCK_OUT="$rtmp/ci.out" HOME="$rtmp/home" TMPDIR="$rtmp/tmp" \
   HANZO_WORK_DIR="$rtmp/work" HANZO_DATA_DIR="$rtmp/data" HANZO_RUNNER_BIN="$rtmp/bin/runner" \
   RUNNER_INSTANCE_URL="https://factory.hanzo.ai" \
   HANZO_RUNNER_BROKER="https://broker.zt" \

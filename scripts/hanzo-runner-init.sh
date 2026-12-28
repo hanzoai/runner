@@ -43,8 +43,14 @@ export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/lib/pkgconfig:/share/pkgconfig}"
 export GOFLAGS="${GOFLAGS:--p=2}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 
-if [ -d "/cache" ]; then
+if [ -d /cache/gomod ]; then
   export GOMODCACHE="${GOMODCACHE:-/cache/gomod}"
+fi
+if [ -d /cache/cargo ]; then
+  export CARGO_HOME="${CARGO_HOME:-/cache/cargo}"
+fi
+if [ -d /cache/pnpm ]; then
+  export PNPM_STORE_DIR="${PNPM_STORE_DIR:-/cache/pnpm}"
   export PNPM_STORE_PATH="${PNPM_STORE_PATH:-/cache/pnpm}"
 fi
 
@@ -201,13 +207,7 @@ if [ -n "${RUNNER_INSTANCE_URL:-}${RUNNER_URL:-}${HANZO_RUNNER_BROKER:-}${RUNNER
     unix:///*)     sock_path="${HANZO_RUNNER_BROKER#unix://}" ;;
   esac
   if [ -n "$sock_path" ]; then
-    max_wait="${HANZO_BROKER_WAIT_SECS:-30}"
-    waited=0
-    while [ ! -S "$sock_path" ] && [ "$waited" -lt "$max_wait" ]; do
-      sleep 1
-      waited=$((waited + 1))
-    done
-    [ -S "$sock_path" ] || fail "broker ZAP unix socket $sock_path did not appear within ${max_wait}s"
+    [ -S "$sock_path" ] || fail "broker ZAP unix socket $sock_path is not ready"
   fi
 
   runner_bin=$(resolve_runner)
@@ -232,20 +232,7 @@ if [ -n "${RUNNER_INSTANCE_URL:-}${RUNNER_URL:-}${HANZO_RUNNER_BROKER:-}${RUNNER
       1|true|TRUE|yes|YES) set -- "$@" --ephemeral ;;
     esac
 
-    max_attempts="${RUNNER_MAX_REG_ATTEMPTS:-10}"
-    attempt=0
-    registered=0
-    while [ "$attempt" -lt "$max_attempts" ]; do
-      attempt=$((attempt + 1))
-      if "$runner_bin" "$@"; then
-        registered=1
-        break
-      fi
-      if [ "$attempt" -lt "$max_attempts" ]; then
-        sleep "${RUNNER_REG_RETRY_SECS:-2}"
-      fi
-    done
-    [ "$registered" -eq 1 ] || fail "failed to register runner after ${max_attempts} attempt(s)"
+    "$runner_bin" "$@" || fail "failed to register runner"
   fi
 
   set -- daemon
