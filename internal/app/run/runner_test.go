@@ -16,6 +16,28 @@ import (
 	factory "hanzo.ai/git/modules/actions/runner"
 )
 
+func TestEphemeralRequiresServerConfirmation(t *testing.T) {
+	cli := mocks.NewClient(t)
+	r := &Runner{client: cli}
+	require.False(t, r.ephemeral.Load())
+	for _, tc := range []struct {
+		single bool
+		err    error
+	}{
+		{true, nil},
+		{false, nil},
+		{true, nil},
+		{true, errors.New("declare failed")},
+	} {
+		cli.On("Declare", mock.Anything, mock.Anything).Return(&factory.DeclareOut{
+			Runner: factory.Identity{Ephemeral: tc.single},
+		}, tc.err).Once()
+		_, err := r.Declare(t.Context(), nil)
+		require.ErrorIs(t, err, tc.err)
+		require.Equal(t, tc.err == nil && tc.single, r.ephemeral.Load())
+	}
+}
+
 func TestFinalReportAfterCancellation(t *testing.T) {
 	logErr, stateErr := errors.New("log unavailable"), errors.New("state unavailable")
 	for _, tt := range []struct {

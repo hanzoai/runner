@@ -45,6 +45,7 @@ type Runner struct {
 
 	runningTasks sync.Map
 	runningCount atomic.Int64
+	ephemeral    atomic.Bool
 }
 
 func NewRunner(cfg *config.Config, reg *config.Registration, cli client.Client) *Runner {
@@ -126,7 +127,11 @@ func (r *Runner) Run(ctx context.Context, task *factory.Task) (deliveryErr error
 		if runErr != nil {
 			lastWords = runErr.Error()
 		}
-		if err := reporter.Close(lastWords); err != nil {
+		closeReport := reporter.Close
+		if r.ephemeral.Load() {
+			closeReport = reporter.CloseEphemeral
+		}
+		if err := closeReport(lastWords); err != nil {
 			deliveryErr = fmt.Errorf("task %d: final report: %w", task.ID, err)
 		}
 
@@ -403,10 +408,14 @@ func (r *Runner) RunningCount() int64 {
 }
 
 func (r *Runner) Declare(ctx context.Context, labels []string) (*factory.DeclareOut, error) {
-	return r.client.Declare(ctx, &factory.DeclareIn{
+	out, err := r.client.Declare(ctx, &factory.DeclareIn{
 		Version: ver.Version(),
 		Labels:  labels,
 	})
+	// Only Factory can confirm that settling the task retires this identity.
+	// Requested flags and stale registration files cannot establish that.
+	r.ephemeral.Store(err == nil && out != nil && out.Runner.Ephemeral)
+	return out, err
 }
 
 // index reads a list of name/value pairs as the map act takes. The wire carries

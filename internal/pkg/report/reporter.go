@@ -344,6 +344,18 @@ func (r *Reporter) SetOutputs(outputs map[string]string) {
 }
 
 func (r *Reporter) Close(lastWords string) error {
+	return r.closeReport(lastWords, false)
+}
+
+// CloseEphemeral is for a runner declared single-use by Factory. The server
+// deduplicates sealed log offsets, locks the task and retires its runner on
+// terminal commit. A lost response can still lead to an explicit refusal,
+// which we report as an error instead of assuming the commit succeeded.
+func (r *Reporter) CloseEphemeral(lastWords string) error {
+	return r.closeReport(lastWords, true)
+}
+
+func (r *Reporter) closeReport(lastWords string, ephemeral bool) error {
 	r.stateMu.Lock()
 	r.closed = true
 	if r.state.Result == factory.Pending {
@@ -381,7 +393,13 @@ func (r *Reporter) Close(lastWords string) error {
 
 	// A terminal state retires the ephemeral runner. Send logs first, then
 	// report the outcome even when the last log upload failed.
-	return errors.Join(r.ReportLog(true), r.ReportState(true))
+	var until time.Time
+	if ephemeral {
+		until = time.Now().Add(finalReportWindow)
+	}
+	logErr := r.deliverFinal(until, r.ReportLog)
+	stateErr := r.deliverFinal(until, r.ReportState)
+	return errors.Join(logErr, stateErr)
 }
 
 // Each final request gets its own transport deadline even after cancellation.
@@ -422,10 +440,13 @@ func (r *Reporter) ReportLog(last bool) error {
 	}
 	metrics.ReportLogTotal.WithLabelValues(metrics.LabelResultSuccess).Inc()
 
-	ack := int(out.Ack)
-	if ack < r.logOffset {
+	if out.Ack < int64(r.logOffset) {
 		return errors.New("submitted logs are lost")
 	}
+	if out.Ack > int64(r.logOffset)+int64(len(lines)) {
+		return errors.New("log acknowledgement exceeds submitted lines")
+	}
+	ack := int(out.Ack)
 
 	r.stateMu.Lock()
 	r.logLines = r.logLines[ack-r.logOffset:]
