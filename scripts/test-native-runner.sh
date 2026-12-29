@@ -69,6 +69,18 @@ verify() {
 }
 jq -e --arg a "$arch" '.manifests|length==1 and .[0].platform=={architecture:$a,os:"linux"}' index.json >/dev/null
 manifest=$(verify "$(jq -c '.manifests[0]' index.json)")
+check_binding() {
+  jq -e --arg rev "$1" --arg version "$2" --arg hash "sha256:$3" '
+    .annotations == {"org.opencontainers.image.revision":$rev,
+                     "org.opencontainers.image.version":$version,
+                     "ai.hanzo.runner.inputs":$hash} and
+    .schemaVersion == 2 and .mediaType == "application/vnd.oci.image.manifest.v1+json" and
+    (.layers | length == 1)' "$manifest" >/dev/null
+}
+check_binding "$revision" "$version" "$inputsHash"
+if check_binding "$revision" "different" "$inputsHash" ||
+   check_binding "$revision" "$version" "$(printf '%064d' 3)" ||
+   check_binding "$(printf '%040d' 2)" "$version" "$inputsHash"; then exit 1; fi
 config=$(verify "$(jq -c '.config' "$manifest")")
 layer=$(verify "$(jq -c '.layers[0]' "$manifest")")
 diff -u <(jq -S . "$configFile") <(jq -S '.config' "$config")

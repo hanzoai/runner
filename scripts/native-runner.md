@@ -39,7 +39,11 @@ separate. No push capability or signing key is required for assembly.
 ## Required gates before enabling publication
 
 1. Run `sh scripts/test-runner.sh` for the actual initialization, PQ and
-   credential tests. Run `bash scripts/test-native-runner.sh` on each native
+   credential tests. Run `bash scripts/test-native-eval.sh` with the locked
+   nixpkgs source pre-staged in the isolated Nix store. This evaluates both
+   native derivations with fixtures, checks fixed-output custody and rejects
+   mismatched inputs without building or fetching.
+   Run `bash scripts/test-native-runner.sh` on each native
    architecture for metadata parity, layer integrity and repeatability. The
    latter uses inert ELF fixtures and cannot qualify a real release.
 2. Build twice from the same verified inputs on isolated native builders. Match
