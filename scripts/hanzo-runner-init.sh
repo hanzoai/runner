@@ -200,7 +200,9 @@ if [ -n "${RUNNER_INSTANCE_URL:-}${RUNNER_URL:-}${HANZO_RUNNER_BROKER:-}${RUNNER
 
   arch_tag=$(uname -m 2>/dev/null | sed 's/x86_64/amd64/;s/aarch64/arm64/')
   raw_labels="${RUNNER_LABELS:-linux-${arch_tag}}"
-  export RUNNER_LABELS="$(normalize_host_labels "$raw_labels")"
+  RUNNER_LABELS=$(normalize_host_labels "$raw_labels")
+  [ -n "$RUNNER_LABELS" ] || fail "at least one runner label is required"
+  export RUNNER_LABELS
   export RUNNER_NAME="${RUNNER_NAME:-$(hostname 2>/dev/null || echo hanzo-runner)}"
 
   sock_path=""

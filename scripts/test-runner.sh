@@ -3,8 +3,8 @@
 # and behavioral entrypoint gate for hanzoai/runner (oci.hanzo.ai/hanzoai/runner).
 set -eu
 
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-root=$(CDPATH= cd -- "$script_dir/.." && pwd)
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
 export PATH="/nix/var/nix/profiles/default/bin:${HOME:-/root}/.nix-profile/bin:${PATH}"
 
 failures=0
@@ -192,6 +192,19 @@ expect_refusal "HANZO_OCI_REGISTRY refuses legacy Kubernetes internal DNS" \
   HANZO_OCI_REGISTRY="https://oci${svc_cluster}" sh "$runner_init" true
 expect_refusal "job runner container must not hold HANZO_IAM_ISSUER or HANZO_IAM_ASSERTION" \
   RUNNER_INSTANCE_URL="https://factory.hanzo.ai" HANZO_IAM_ASSERTION="/run/secrets/token" sh "$runner_init"
+
+# A label error must stop execution before the broker directory is checked.
+check_labels() {
+  expect_refusal "$2" RUNNER_INSTANCE_URL="https://factory.hanzo.ai" \
+    HANZO_RUNNER_BROKER="zap+unix://$rtmp/missing/broker.sock" RUNNER_LABELS="$1" sh "$runner_init"
+  if [ "$(wc -l < "$rtmp/refusal")" -ne 1 ]; then
+    fail "unexpected additional error for labels '$1'"
+  fi
+}
+check_labels "linux-amd64:host" "broker ZAP unix socket directory"
+check_labels "linux-amd64,linux:podman" "container-in-container label"
+check_labels "linux:other" "unsupported executor"
+check_labels " , " "at least one runner label is required"
 
 if [ "$failures" -ne 0 ]; then
   printf 'FAILED: %d check(s) failed\n' "$failures" >&2
