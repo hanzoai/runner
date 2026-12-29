@@ -63,6 +63,7 @@
             (rustPackages_1_89.rustc or rustc)
             (rustPackages_1_89.cargo or cargo)
             stdenv.cc.libc
+            (lib.getLib zlib)
             kubectl
             skopeo
             unzip
@@ -185,9 +186,14 @@ EOF
             # Cargo uses CMake for boring-sys and libclang for bindgen on both architectures.
             postBuild = ''
               "$out/bin/cmake" --version
-              "$out/bin/perl" -e 'exit 0'
               test -x "$out/bin/clang"
               test -r "$out/lib/libclang.so"
+              # Rustup toolchains lack a Nix rpath. Expose only the required runtime.
+              test -r "$out/lib/libz.so.1"
+              mkdir -p "$out/lib/runner"
+              ln -s ../libz.so.1 "$out/lib/runner/libz.so.1"
+              LD_LIBRARY_PATH="$out/lib/runner" "$out/bin/perl" -MDynaLoader \
+                -e 'DynaLoader::dl_load_file("libz.so.1", 1) or die DynaLoader::dl_error()'
             '';
           };
 
@@ -222,6 +228,7 @@ EOF
                 "CARGO_BUILD_JOBS=2"
                 "CMAKE_BUILD_PARALLEL_LEVEL=2"
                 "LIBCLANG_PATH=/lib"
+                "LD_LIBRARY_PATH=/lib/runner"
                 "HOME=${home}"
                 "HANZO_WORK_DIR=${work}"
                 "HANZO_DATA_DIR=${dataDir}"

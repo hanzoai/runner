@@ -132,6 +132,7 @@ ENV PATH=/home/sandbox/.local/bin:/usr/local/go/bin:/usr/local/bin:/bin \
     CARGO_BUILD_JOBS=2 \
     CMAKE_BUILD_PARALLEL_LEVEL=2 \
     LIBCLANG_PATH=/lib \
+    LD_LIBRARY_PATH=/lib/runner \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     TZ=UTC \
@@ -150,6 +151,9 @@ LABEL org.opencontainers.image.title="Hanzo OS Unified Native Runner" \
 
 USER 1000:1000
 WORKDIR /work
+
+# Resolve the SONAME as the worker, after copying the store into the final image.
+RUN ["/bin/perl", "-MDynaLoader", "-e", "DynaLoader::dl_load_file('libz.so.1', 1) or die DynaLoader::dl_error()"]
 
 ENTRYPOINT ["/bin/tini", "--", "/bin/hanzo-runner-init"]
 CMD ["sleep", "infinity"]
