@@ -1,5 +1,5 @@
 # SHA256 of the xz components from the 2026-11-27 Rust 1.100.1 release
-# manifest. Keep compiler, Cargo and all target libraries on the same release.
+# manifest. Keep compiler, Cargo, Clippy and target libraries on the same release.
 { lib, stdenv, fetchurl, autoPatchelfHook, zlib }:
 let
   version = "1.100.1";
@@ -12,6 +12,10 @@ let
     cargo = {
       x86_64-unknown-linux-gnu = "f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638";
       aarch64-unknown-linux-gnu = "c1996df187de68a3b637a211424ad17988c78eed483199067333081f38989ee9";
+    };
+    clippy = {
+      x86_64-unknown-linux-gnu = "b52b5e99cefde12a46f861c39f335a4fc441e5c56bddf1f4884536ebf29a6fd7";
+      aarch64-unknown-linux-gnu = "36a39a923464d01444ec50b61704abbeefff2f226ad1b0b12e3081f6852aad9c";
     };
     rust-std = {
       x86_64-unknown-linux-gnu = "27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1";
@@ -29,7 +33,10 @@ let
         url = "https://static.rust-lang.org/dist/2026-11-27/${name}.tar.xz";
         sha256 = hashes.${component}.${target};
       };
-      dir = if component == "rust-std" then "rust-std-${target}" else component;
+      dir =
+        if component == "rust-std" then "rust-std-${target}"
+        else if component == "clippy" then "clippy-preview"
+        else component;
     in ''
       tar -xJf ${archive} -C "$out" --strip-components=2 "${name}/${dir}"
     '';
@@ -48,6 +55,7 @@ stdenv.mkDerivation {
     mkdir -p "$out"
     ${unpack "rustc" host}
     ${unpack "cargo" host}
+    ${unpack "clippy" host}
     ${lib.concatMapStringsSep "\n" (unpack "rust-std") targets}
   '';
 }

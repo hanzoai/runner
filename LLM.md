@@ -28,7 +28,7 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
 - **Bounded Compiler Concurrency & Shared `/cache`**:
   - Defaults `GOFLAGS=-p=2` and `CARGO_BUILD_JOBS=2` when unset so guest RSS
     stays bounded inside right-sized `1–3 GiB` microVMs.
-  - Rust 1.100.1 and Cargo use the SHA256-pinned GNU release archives in
+  - Rust 1.100.1, Cargo and Clippy use the SHA256-pinned GNU release archives in
     `scripts/rust-toolchain.nix`. Nix resolves the loader, libgcc and zlib
     in the image closure. Both Linux architectures include their native
     standard library, Windows GNU x64 and both Darwin standard libraries.
@@ -59,8 +59,9 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
 
 ## Validation
 
-The Nix environment tests the exact Rust and Cargo release, runs an offline
-crate requiring Rust 1.94.1 and compiles an object for every cross target.
+The Nix environment checks the Rust and Cargo release and Clippy commit,
+lints and runs an offline crate requiring Rust 1.94.1 and compiles an
+object for every cross target.
 The final image repeats this check with networking disabled as the job user
 and verifies the bundled Go 1.27.1 version before publication.
 

@@ -13,6 +13,10 @@ test "$(rustc --version | cut -d' ' -f2)" = "$version"
 test "$(cargo --version | cut -d' ' -f2)" = "$version"
 test "$(rustdoc --version | cut -d' ' -f2)" = "$version"
 rustc -vV | grep -Fx "host: $host"
+commit=$(rustc -vV | awk '$1 == "commit-hash:" {print substr($2, 1, 10)}')
+test "${#commit}" = 10
+cargo clippy -V | grep -F "($commit "
+test "$(clippy-driver -V)" = "$(cargo clippy -V)"
 mkdir src
 cat >Cargo.toml <<'TOML'
 [package]
@@ -22,6 +26,7 @@ edition = "2024"
 rust-version = "1.94.1"
 TOML
 echo 'fn main() { println!("runner-ok"); }' >src/main.rs
+cargo clippy --quiet --offline -j1 --all-targets -- -D warnings
 test "$(cargo run --quiet --offline -j1)" = runner-ok
 for target do
   rustc --target "$target" --emit=obj src/main.rs -o "$target.o"
