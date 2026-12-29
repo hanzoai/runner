@@ -1,9 +1,9 @@
 module github.com/hanzoai/runner
 
-go 1.27.1
+go 1.27.5
 
 require (
-	github.com/hanzoai/act v1.1.0
+	github.com/hanzoai/act v1.1.1
 	github.com/joho/godotenv v1.5.1
 	github.com/mattn/go-isatty v0.0.24
 	github.com/sirupsen/logrus v1.9.4

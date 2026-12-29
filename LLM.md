@@ -64,7 +64,7 @@ in Clippy and rustfmt, checks formatting, lints and runs an offline crate
 requiring Rust 1.94.1 and compiles an
 object for every cross target.
 The final image repeats this check with networking disabled as the job user
-and verifies the bundled Go 1.27.1 version before publication.
+and verifies the bundled Go 1.27.5 version before publication.
 
 Run the entrypoint checks with an isolated guest environment. Each broker needs its own registration directory so a previous case cannot skip registration.
 

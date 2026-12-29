@@ -28,7 +28,7 @@ pkgs.runCommand "runner-${version}-${arch}-oci-candidate" {
   runnerBin = fixed "runner" "flat" inputs.runnerSha256;
   spaBin = fixed "spa" "flat" inputs.spaSha256;
   cliBin = fixed "hanzo" "flat" inputs.cliSha256;
-  goTree = fixed "go-1.27.1" "recursive" inputs.goNarSha256;
+  goTree = fixed "go-1.27.5" "recursive" inputs.goNarSha256;
   revision = inputs.runnerRevision;
   inputsHash = builtins.hashString "sha256" (builtins.toJSON inputs);
   configFile = ./runner-config.json;

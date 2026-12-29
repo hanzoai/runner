@@ -20,7 +20,7 @@ for tool in tini hanzo-runner-init runner hanzo-runner spa hanzo go gofmt; do
   test -x "/bin/$tool"
 done
 test "$(readlink -e /usr/local/bin/hanzo-runner)" = /bin/runner
-test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.1
+test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.5
 sh "$(dirname "$0")/test-vm-tools.sh"
 case "$(uname -m):$(GOTOOLCHAIN=local go env GOHOSTARCH)" in
   x86_64:amd64) host=x86_64-unknown-linux-gnu ;;

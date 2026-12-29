@@ -34,7 +34,7 @@ gocmd=("${clean[@]}" GOTOOLCHAIN=local GOWORK=off GOENV=off GOAUTH=off
   GOMAXPROCS=2 GOMEMLIMIT=600MiB CGO_ENABLED=0 go)
 (
   cd "$tmp/src"
-  [[ $("${gocmd[@]}" version) == "go version go1.27.1 linux/$arch" ]]
+  [[ $("${gocmd[@]}" version) == "go version go1.27.5 linux/$arch" ]]
   "${gocmd[@]}" mod verify
   "${gocmd[@]}" build -mod=readonly -p=2 -buildvcs=false -trimpath -ldflags="-s -w" -o "$tmp/runner" .
 )

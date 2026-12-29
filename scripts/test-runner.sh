@@ -74,7 +74,9 @@ grep -Fq '/test-vm-tools.sh"' "$root/scripts/test-native-image.sh" || fail "nati
 grep -Fq 'version = "1.100.1";' "$root/scripts/rust-toolchain.nix" || fail "runner must pin Rust 1.100.1"
 grep -Fq 'sh ${./scripts/test-rust.sh}' "$root/flake.nix" || fail "runnerEnv must test the installed compiler"
 grep -Fq 'sh /tmp/test-rust.sh 1.100.1 "$host" x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin' "$root/Dockerfile" || fail "final image must compile all supported Rust targets"
-grep -Fq 'test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.1' "$root/Dockerfile" || fail "final image must verify bundled Go"
+grep -Fxq 'FROM golang:1.27.5-bookworm AS go-builder' "$root/Dockerfile" || fail "Go builder must match bundled Go"
+grep -Fxq 'go 1.27.5' "$root/go.mod" || fail "Runner Go directive must match the builder"
+grep -Fq 'test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.5' "$root/Dockerfile" || fail "final image must verify bundled Go"
 
 if command -v nix-instantiate >/dev/null 2>&1; then
   if nix-instantiate --parse "$root/flake.nix" >/dev/null; then

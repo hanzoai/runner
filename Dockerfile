@@ -7,10 +7,10 @@
 #     github.com/hanzoai/act zero-Docker native hanzo-vm (:host) executor,
 #     Pure-PQ ZAP broker, and native Pure-PQ OCI v2 image pusher (`runner oci-push`)
 #   - First-party hanzoai/cli (`hanzo`) and hanzoai/spa (`spa`) compiled from source
-#   - Go 1.27.1 toolchain + Rust 1.100.1 + CMake/Perl/Clang/libclang + Node 22 + Python/uv + Bun/pnpm
+#   - Go 1.27.5 toolchain + Rust 1.100.1 + CMake/Perl/Clang/libclang + Node 22 + Python/uv + Bun/pnpm
 #   - Zero unverified binary downloads, zero Docker daemon, zero plain HTTP, zero .svc
 
-FROM golang:1.27.1-bookworm AS go-builder
+FROM golang:1.27.5-bookworm AS go-builder
 
 ARG SPA_REPO=https://github.com/hanzoai/spa.git
 ARG SPA_REF=main
@@ -52,7 +52,7 @@ COPY --from=go-builder /out/spa /tmp/out/spa
 COPY --from=go-builder /usr/local/go /tmp/out/go
 
 # Materialize the reproducible Hanzo OS Runner Nix environment + full store closure,
-# install first-party runner/spa and Go 1.27.1, and compile first-party hanzo CLI.
+# install first-party runner/spa and Go 1.27.5, and compile first-party hanzo CLI.
 RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
     --mount=type=bind,source=scripts/gitconfig,target=/run/hanzo.gitconfig \
     set -eu; \
@@ -162,7 +162,7 @@ RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/tes
       arm64) host=aarch64-unknown-linux-gnu ;; \
       *) exit 1 ;; \
     esac; \
-    test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.1; \
+    test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.5; \
     sh /tmp/test-vm-tools.sh; \
     sh /tmp/test-rust.sh 1.100.1 "$host" x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin
 

@@ -24,14 +24,14 @@ upload or substitution of those inputs is part of the recipe.
 | arch | amd64 or arm64, matching system |
 | runnerRevision | full clean flake Git revision |
 | spaRevision, cliRevision | approved full revisions of hanzoai/spa and hanzoai/cli |
-| runnerSha256 | flat digest of the native runner built as in Dockerfile, Go 1.27.1, CGO disabled |
+| runnerSha256 | flat digest of the native runner built as in Dockerfile, Go 1.27.5, CGO disabled |
 | spaSha256 | flat digest of native SPA with the v1.4.13 version stamp |
 | cliSha256 | flat digest of the native release hanzo binary built against this runnerEnv, with a locked Cargo graph |
-| goNarSha256 | recursive NAR digest of the approved Go 1.27.1 tree |
+| goNarSha256 | recursive NAR digest of the approved Go 1.27.5 tree |
 
 All revisions and hashes are lowercase hexadecimal. Fixed-output names are
 `runner-1.0.5-<arch>-<component>` with components `runner`, `spa`, `hanzo`,
-`go-1.27.1`. The layout records the source revision, version and digest of
+`go-1.27.5`. The layout records the source revision, version and digest of
 the Nix JSON input record. The digest binds bytes to the record. Factory
 must independently authenticate that record. Keep build and push roles
 separate. No push capability or signing key is required for assembly.
@@ -63,7 +63,7 @@ separate. No push capability or signing key is required for assembly.
 The first fixed input can be produced offline with
 `scripts/build-native-runner-bin.sh`. Factory must verify the archive and the
 declared image first. Mount a complete, trusted local Git snapshot, the
-verified Go 1.27.1 distribution and its module cache read-only. Use only trusted
+verified Go 1.27.5 distribution and its module cache read-only. Use only trusted
 tools on PATH. Pin the worker script in the builder image, never from job input.
 Give the worker a fresh private working directory, no network, credentials,
 host access or service-account token. The worker does not authenticate its

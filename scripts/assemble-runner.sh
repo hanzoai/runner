@@ -11,7 +11,7 @@ case "$arch:$(uname -sm)" in
 esac
 [[ $version == 1.0.5 && $revision =~ ^[0-9a-f]{40}$ && $inputsHash =~ ^[0-9a-f]{64}$ ]]
 for tool in "$goTree/bin/go" "$goTree/bin/gofmt"; do test -x "$tool"; done
-[[ $(head -n1 "$goTree/VERSION") == go1.27.1 ]]
+[[ $(head -n1 "$goTree/VERSION") == go1.27.5 ]]
 for file in "$runnerBin" "$spaBin" "$cliBin" "$goTree/bin/go" "$goTree/bin/gofmt"; do
   [[ -f $file && ! -L $file ]]
   [[ $(readelf -h "$file" | sed -n 's/^ *Machine: *//p') == "$machine" ]]

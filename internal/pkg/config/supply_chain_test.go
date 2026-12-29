@@ -31,7 +31,8 @@ func TestSovereignSupplyChainInvariants(t *testing.T) {
 
 	assert.Contains(t, goMod, "module github.com/hanzoai/runner", "go.mod must declare canonical module github.com/hanzoai/runner")
 	assert.NotContains(t, goMod, "replace ", "go.mod must not contain replace directives")
-	assert.Contains(t, goMod, "github.com/hanzoai/act v1.1.0", "go.mod must require github.com/hanzoai/act v1.1.0")
+	assert.Contains(t, goMod, "\ngo 1.27.5\n", "go.mod must match the native Go toolchain")
+	assert.Contains(t, goMod, "github.com/hanzoai/act v1.1.1\n", "go.mod must require github.com/hanzoai/act v1.1.1")
 	assert.Contains(t, goMod, "hanzo.ai/git/modules/actions/runner", "go.mod must require canonical hanzo.ai/git/modules/actions/runner")
 
 	goSumBytes, err := os.ReadFile(filepath.Join(repoRoot, "go.sum"))

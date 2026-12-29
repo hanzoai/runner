@@ -29,6 +29,7 @@ let
     && !drv.allowSubstitutes && drv.preferLocalBuild
     && builtins.all (part: fixed part "flat") [ drv.runnerBin drv.cliBin drv.spaBin ]
     && fixed drv.goTree "recursive"
+    && drv.goTree.name == "runner-${drv.version}-${arch}-go-1.27.5"
     && builtins.stringLength drv.outPath > 0;
   refused = changes:
     !(builtins.tryEval (candidate "x86_64-linux" (fixture // changes)).outPath).success;

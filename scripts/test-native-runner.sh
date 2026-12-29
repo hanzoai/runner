@@ -42,7 +42,7 @@ init=$tmp/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-init
 mkdir -p "$runnerEnv"/{bin,etc,lib} "$init/usr/local/bin" "$goTree/bin"
 ln -s "$init/usr" "$runnerEnv/usr"
 printf '%s\n' "$runnerEnv" "$init" > "$paths"
-printf 'go1.27.1\n' > "$goTree/VERSION"
+printf 'go1.27.5\n' > "$goTree/VERSION"
 # Use a host ELF fixture only for header validation. It is never run.
 for file in "$runnerBin" "$spaBin" "$cliBin" "$goTree/bin/go" "$goTree/bin/gofmt" \
   "$runnerEnv"/bin/{tini,env,bash} "$runnerEnv/lib/ld-linux-x86-64.so.2"; do
