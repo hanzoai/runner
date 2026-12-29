@@ -9,9 +9,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -280,7 +285,7 @@ func TestADeclareThatNeverLeftIsSentAgain(t *testing.T) {
 	got := <-done
 	require.NoError(t, got.err)
 	assert.Equal(t, "3c921fce", got.out.Runner.UUID)
-	assert.GreaterOrEqual(t, time.Since(start), declareStep, "declared without waiting out a refused dial")
+	assert.GreaterOrEqual(t, time.Since(start), step, "declared without waiting out a refused dial")
 }
 
 // A declare Hanzo Factory answered, or one sent whose answer did not come, is not
@@ -294,7 +299,7 @@ func TestADeclareThatWasSentIsNotSentAgain(t *testing.T) {
 		var fault *zip.HTTPError
 		require.ErrorAs(t, err, &fault)
 		assert.Equal(t, 401, fault.Status)
-		assert.Less(t, time.Since(start), declareStep)
+		assert.Less(t, time.Since(start), step)
 	})
 	t.Run("no answer after the request was sent", func(t *testing.T) {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -316,7 +321,7 @@ func TestADeclareThatWasSentIsNotSentAgain(t *testing.T) {
 		start := time.Now()
 		_, err = f.Declare(context.Background(), &factory.DeclareIn{Version: "1.2.3"})
 		require.Error(t, err)
-		assert.Less(t, time.Since(start), declareStep, "a declare that was sent waited to be sent again")
+		assert.Less(t, time.Since(start), step, "a declare that was sent waited to be sent again")
 		assert.Equal(t, int32(1), got.Load())
 	})
 }
@@ -458,7 +463,7 @@ func TestForgeViaZapUnixDeclareRetriesMissingSocket(t *testing.T) {
 	got := <-done
 	require.NoError(t, got.err)
 	assert.Equal(t, "3c921fce", got.out.Runner.UUID)
-	assert.GreaterOrEqual(t, time.Since(start), declareStep)
+	assert.GreaterOrEqual(t, time.Since(start), step)
 }
 
 func TestNewRejectsNonLoopbackPlaintextAndInvalidUnixBroker(t *testing.T) {
@@ -498,5 +503,51 @@ func TestNewRejectsNonLoopbackPlaintextAndInvalidUnixBroker(t *testing.T) {
 		t.Setenv("RUNNER_INSTANCE_URL", badInstance)
 		_, err = New("https://factory.hanzo.ai", "", Brokered{}, false, time.Second)
 		assert.Error(t, err, "RUNNER_INSTANCE_URL %q", badInstance)
+	}
+}
+
+// While no Factory is behind the edge it answers 503 to every call; the runner sends each
+// again and none of them ends it.
+func TestACallTheEdgeCouldNotHandOverIsSentAgain(t *testing.T) {
+	up, err := url.Parse(forgeDouble(t))
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(up)
+	var mu sync.Mutex
+	seen := map[string]int{}
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.URL.Path]++
+		first := seen[r.URL.Path] == 1
+		mu.Unlock()
+		if first {
+			http.Error(w, "no available server", http.StatusServiceUnavailable)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(edge.Close)
+	f, err := New(edge.URL, "3c921fce", account("iam-token"), false, 5*time.Second)
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		fresh, err := New(edge.URL, "", account("iam-token"), false, 5*time.Second)
+		if !assert.NoError(t, err) {
+			return
+		}
+		_, err = fresh.Register(t.Context(), &factory.RegisterIn{Name: "r", Ephemeral: true})
+		assert.NoError(t, err)
+	})
+	wg.Go(func() {
+		_, err := f.Declare(t.Context(), &factory.DeclareIn{Version: "1.2.3"})
+		assert.NoError(t, err)
+	})
+	wg.Go(func() {
+		_, err := f.Task(t.Context(), &factory.TaskIn{})
+		assert.NoError(t, err)
+	})
+	wg.Wait()
+	assert.Len(t, seen, 3)
+	for path, n := range seen {
+		assert.Equal(t, 2, n, path)
 	}
 }

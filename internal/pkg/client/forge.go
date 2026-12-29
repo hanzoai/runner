@@ -374,41 +374,28 @@ func isInternalHost(host string) bool {
 	return false
 }
 
-func (f *Forge) Register(ctx context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
-	cred, err := f.credential(ctx)
-	if err != nil {
-		return nil, err
-	}
-	in.Credential = cred
-	return take(zip.Call[factory.RegisterIn, factory.RegisterOut](ctx, f.conn, "post_runner_register", in))
-}
-
-// declareTries is how many times Declare is sent when it never leaves this
-// host, declareStep how much longer each wait between is than the last: 2, 4,
-// 6, 8 and 10 s.
+// tries is how many times a call Hanzo Factory never took is sent, step how much longer
+// each wait between is than the last, and longest the most one wait lasts: 2, 4, ... 20,
+// 20, ... s, about four minutes in all, which outlasts a Factory restart.
 const (
-	declareTries = 6
-	declareStep  = 2 * time.Second
+	tries   = 17
+	step    = 2 * time.Second
+	longest = 20 * time.Second
 )
 
-// Declare is sent again when it never left this host (unsent): a pod's network
-// may not answer at its first moment, and a daemon that fails to declare exits.
-// Declaring is idempotent, and an unsent declare was never seen; any answer
-// Hanzo Factory gave, and any failure after the request was sent, is returned at once.
-func (f *Forge) Declare(ctx context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
-	cred, err := f.credential(ctx)
-	if err != nil {
-		return nil, err
-	}
-	in.Credential = cred
-	const op = "post_runner_declare"
+// call sends op, and sends it again while Factory never took it: the request did not leave
+// this host (unsent), or the edge answered 503 for want of a Factory to hand it to. Any
+// other answer, and any failure after the request was sent, is returned at once.
+func call[In, Out any](ctx context.Context, f *Forge, op string, in *In) (*Out, error) {
 	for try := 1; ; try++ {
-		out, err := take(zip.Call[factory.DeclareIn, factory.DeclareOut](ctx, f.conn, op, in))
-		if err == nil || try == declareTries || !unsent(f.wire.last(op)) {
+		out, err := take(zip.Call[In, Out](ctx, f.conn, op, in))
+		var fault *zip.HTTPError
+		away := errors.As(err, &fault) && fault.Status == fasthttp.StatusServiceUnavailable
+		if err == nil || try == tries || !away && !unsent(f.wire.last(op)) {
 			return out, err
 		}
-		wait := time.Duration(try) * declareStep
-		log.WithError(err).Warnf("declare: Hanzo Factory was not reached (try %d of %d); again in %s", try, declareTries, wait)
+		wait := min(time.Duration(try)*step, longest)
+		log.WithError(err).Warnf("%s: Hanzo Factory was not reached (try %d of %d); again in %s", op, try, tries, wait)
 		select {
 		case <-ctx.Done():
 			return nil, err
@@ -417,13 +404,31 @@ func (f *Forge) Declare(ctx context.Context, in *factory.DeclareIn) (*factory.De
 	}
 }
 
+func (f *Forge) Register(ctx context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
+	cred, err := f.credential(ctx)
+	if err != nil {
+		return nil, err
+	}
+	in.Credential = cred
+	return call[factory.RegisterIn, factory.RegisterOut](ctx, f, "post_runner_register", in)
+}
+
+func (f *Forge) Declare(ctx context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
+	cred, err := f.credential(ctx)
+	if err != nil {
+		return nil, err
+	}
+	in.Credential = cred
+	return call[factory.DeclareIn, factory.DeclareOut](ctx, f, "post_runner_declare", in)
+}
+
 func (f *Forge) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err
 	}
 	in.Credential = cred
-	return take(zip.Call[factory.TaskIn, factory.TaskOut](ctx, f.conn, "post_runner_task", in))
+	return call[factory.TaskIn, factory.TaskOut](ctx, f, "post_runner_task", in)
 }
 
 func (f *Forge) State(ctx context.Context, in *factory.StateIn) (*factory.StateOut, error) {
