@@ -152,8 +152,8 @@ LABEL org.opencontainers.image.title="Hanzo OS Unified Native Runner" \
 USER 1000:1000
 WORKDIR /work
 
-# Resolve the SONAME as the worker, after copying the store into the final image.
-RUN ["/bin/perl", "-MDynaLoader", "-e", "DynaLoader::dl_load_file('libz.so.1', 1) or die DynaLoader::dl_error()"]
+# Resolve external toolchain dependencies as the worker in the final image.
+RUN ["/bin/perl", "-MDynaLoader", "-e", "while (@ARGV) { DynaLoader::dl_load_file(shift(@ARGV), 1) or die DynaLoader::dl_error() }", "libz.so.1", "libstdc++.so.6", "libgcc_s.so.1"]
 
 ENTRYPOINT ["/bin/tini", "--", "/bin/hanzo-runner-init"]
 CMD ["sleep", "infinity"]

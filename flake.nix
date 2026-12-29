@@ -64,6 +64,7 @@
             (rustPackages_1_89.cargo or cargo)
             stdenv.cc.libc
             (lib.getLib zlib)
+            (lib.getLib stdenv.cc.cc)
             kubectl
             skopeo
             unzip
@@ -188,12 +189,15 @@ EOF
               "$out/bin/cmake" --version
               test -x "$out/bin/clang"
               test -r "$out/lib/libclang.so"
-              # Rustup toolchains lack a Nix rpath. Expose only the required runtime.
-              test -r "$out/lib/libz.so.1"
+              # External Rust and Node toolchains lack Nix rpaths.
               mkdir -p "$out/lib/runner"
-              ln -s ../libz.so.1 "$out/lib/runner/libz.so.1"
+              for soname in libz.so.1 libgcc_s.so.1 libstdc++.so.6; do
+                test -r "$out/lib/$soname"
+                ln -s "../$soname" "$out/lib/runner/$soname"
+              done
               LD_LIBRARY_PATH="$out/lib/runner" "$out/bin/perl" -MDynaLoader \
-                -e 'DynaLoader::dl_load_file("libz.so.1", 1) or die DynaLoader::dl_error()'
+                -e 'while (@ARGV) { DynaLoader::dl_load_file(shift(@ARGV), 1) or die DynaLoader::dl_error() }' \
+                libz.so.1 libstdc++.so.6 libgcc_s.so.1
             '';
           };
 
