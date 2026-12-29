@@ -37,6 +37,10 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
     attempting to install a target. The runner does not require rustup.
   - The pinned image provides CMake, Perl and libclang for Rust native dependencies.
     CMake inherits Cargo's job limit unless the job supplies a tighter limit.
+  - Node tests use the locked `mke2fs` and its config, `systemctl`, `nft` and
+    `unshare` clients. Both image paths check them offline as the job user.
+    The smoke test uses an ext4 dry run on a scratch file and version queries.
+    No host system bus, block devices or extra privileges are needed.
   - Auto-detects mounted read-only `/cache` (`GOMODCACHE=/cache/gomod`,
     `PNPM_STORE_PATH=/cache/pnpm`).
 - **Workloads, One Image (`/bin/hanzo-runner-init` under `tini`)**:

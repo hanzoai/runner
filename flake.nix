@@ -178,9 +178,22 @@ EOF
 EOF
           '';
 
+          # Only expose the clients used by the node tests. No privileged
+          # mounts, system bus or new capabilities are required by the image.
+          vmTools = runCommand "hanzo-runner-vm-tools" { } ''
+            mkdir -p "$out/bin" "$out/etc"
+            ln -s ${lib.getBin pkgs.e2fsprogs}/bin/mke2fs "$out/bin/mke2fs"
+            ln -s ${pkgs.e2fsprogs.out}/etc/mke2fs.conf "$out/etc/mke2fs.conf"
+            ln -s ${lib.getBin pkgs.systemd}/bin/systemctl "$out/bin/systemctl"
+            ln -s ${lib.getBin pkgs.nftables}/bin/nft "$out/bin/nft"
+            ln -s ${lib.getBin pkgs.util-linux}/bin/unshare "$out/bin/unshare"
+            sh ${./scripts/test-vm-tools.sh} "$out"
+          '';
+
           runnerEnv = buildEnv {
             name = "hanzo-os-runner-env-${version}";
             paths = runnerPackages ++ [
+              vmTools
               hanzoRunnerInit
               passwd
               group
@@ -198,6 +211,7 @@ EOF
               "$out/bin/perl" -e 'exit 0'
               test -x "$out/bin/clang"
               test -r "$out/lib/libclang.so"
+              sh ${./scripts/test-vm-tools.sh} "$out"
               PATH="$out/bin:$PATH" sh ${./scripts/test-rust.sh} ${rust.version} ${lib.concatStringsSep " " rust.targets}
             '';
           };
@@ -252,7 +266,7 @@ EOF
           };
         in
         {
-          inherit runnerEnv rust;
+          inherit runnerEnv rust vmTools;
           runner = runnerImage;
           hanzo-os-runner = runnerImage;
           default = runnerImage;

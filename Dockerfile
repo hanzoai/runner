@@ -155,6 +155,7 @@ WORKDIR /work
 # closure and replacing the Go toolchain. No build credentials or network.
 ARG TARGETARCH
 RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/test-rust.sh \
+    --mount=type=bind,source=scripts/test-vm-tools.sh,target=/tmp/test-vm-tools.sh \
     set -eu; \
     case "$TARGETARCH" in \
       amd64) host=x86_64-unknown-linux-gnu ;; \
@@ -162,6 +163,7 @@ RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/tes
       *) exit 1 ;; \
     esac; \
     test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.1; \
+    sh /tmp/test-vm-tools.sh; \
     sh /tmp/test-rust.sh 1.100.1 "$host" x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin
 
 ENTRYPOINT ["/bin/tini", "--", "/bin/hanzo-runner-init"]

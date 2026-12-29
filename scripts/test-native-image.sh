@@ -1,6 +1,6 @@
 #!/bin/sh
 # Factory runs this inside the unpacked candidate under normal VM confinement,
-# offline, without production mounts or credentials. Mount test-rust.sh beside it.
+# offline, without production mounts or credentials. Mount both checks beside it.
 set -eu
 test "$(id -u):$(id -g)" = 1000:1000
 test "$PWD" = /work
@@ -21,6 +21,7 @@ for tool in tini hanzo-runner-init runner hanzo-runner spa hanzo go gofmt; do
 done
 test "$(readlink -e /usr/local/bin/hanzo-runner)" = /bin/runner
 test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.1
+sh "$(dirname "$0")/test-vm-tools.sh"
 case "$(uname -m):$(GOTOOLCHAIN=local go env GOHOSTARCH)" in
   x86_64:amd64) host=x86_64-unknown-linux-gnu ;;
   aarch64:arm64) host=aarch64-unknown-linux-gnu ;;
