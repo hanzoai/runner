@@ -61,6 +61,7 @@ echo "ok: runner build and documentation files pass zero-git-runner/zero-vendor/
 # 4. Required sovereign components in Dockerfile, hanzo.yml, and flake.nix.
 grep -Fq "repo: oci.hanzo.ai/hanzoai/runner" "$root/hanzo.yml" || fail "hanzo.yml must publish oci.hanzo.ai/hanzoai/runner"
 grep -Fq "platforms: [linux/amd64, linux/arm64]" "$root/hanzo.yml" || fail "hanzo.yml must target linux/amd64 and linux/arm64"
+grep -Eq "^      wait: 'true'$" "$root/.hanzo/workflows/cicd.yml" || fail "release must wait for the published runner image"
 grep -Fq "FROM scratch" "$root/Dockerfile" || fail "Dockerfile final stage must be FROM scratch"
 grep -Fq "/rootfs/bin/runner" "$root/Dockerfile" || fail "Dockerfile must build /rootfs/bin/runner directly from repo source"
 grep -Fq "ENTRYPOINT [\"/bin/tini\", \"--\", \"/bin/hanzo-runner-init\"]" "$root/Dockerfile" || fail "Dockerfile must use tini + /bin/hanzo-runner-init"
