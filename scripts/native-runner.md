@@ -57,3 +57,38 @@ separate. No push capability or signing key is required for assembly.
 4. Require both platforms, provenance, SBOM, the existing release authorization
    and registry read-back through Factory before approving any release.
    Until those checks exist in the service this layout is a candidate only.
+
+## One-shot runner compilation
+
+The first fixed input can be produced offline with
+`scripts/build-native-runner-bin.sh`. Factory must verify the archive and the
+declared image first. Mount a complete, trusted local Git snapshot, the
+verified Go 1.27.1 distribution and its module cache read-only. Use only trusted
+tools on PATH. Pin the worker script in the builder image, never from job input.
+Give the worker a fresh private working directory, no network, credentials,
+host access or service-account token. The worker does not authenticate its
+caller, source provenance, toolchain or cache.
+
+Run the following from that working directory on each native architecture.
+All paths and the full commit must come from the authorized build service.
+
+```sh
+PATH=/tools/go/bin:/usr/bin:/bin GOMODCACHE=/inputs/go-mod \
+  bash /tools/build-native-runner-bin.sh /inputs/runner.git "$verifiedCommit"
+```
+
+This compiles only the Dockerfile's runner source set. It suppresses ambient
+Git build stamping to match Docker's checkout-free build directory. Reproduce
+in a second clean worker, compare the binary bytes and independently verify
+their digest before staging. Neither the output nor its printed digest is
+release authorization.
+
+The intended Cloud entry point is a suspended, bounded `createBuildJob` for
+each native architecture under existing Factory admission and dispatch.
+Select the fixed recipe only after the archived-head, image, tier and quota
+checks. Require the exact runner repository and image, both platforms, no
+recipe overrides and no job-supplied build arguments. Use the existing VM
+isolation, deadline and cleanup rules with zero CPU and memory requests.
+Do not use a push-enabled BuildKit pod. This step still requires an approved
+input mount and a per-build result handoff to a separate verifier. It does
+not join images, push, sign or deploy anything.
