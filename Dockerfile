@@ -7,8 +7,8 @@
 #     github.com/hanzoai/act zero-Docker native hanzo-vm (:host) executor,
 #     Pure-PQ ZAP broker, and native Pure-PQ OCI v2 image pusher (`runner oci-push`)
 #   - First-party hanzoai/cli (`hanzo`) and hanzoai/spa (`spa`) compiled from source
-#   - Go 1.27.1 toolchain + Rust 1.89 + CMake/Perl/Clang/libclang + Node 22 + Python/uv + Bun/pnpm
-#   - Zero third-party binary downloads, zero Docker daemon, zero plain HTTP, zero .svc
+#   - Go 1.27.1 toolchain + Rust 1.100.1 + CMake/Perl/Clang/libclang + Node 22 + Python/uv + Bun/pnpm
+#   - Zero unverified binary downloads, zero Docker daemon, zero plain HTTP, zero .svc
 
 FROM golang:1.27.1-bookworm AS go-builder
 
@@ -150,6 +150,19 @@ LABEL org.opencontainers.image.title="Hanzo OS Unified Native Runner" \
 
 USER 1000:1000
 WORKDIR /work
+
+# Verify the final scratch filesystem as the job user, after copying the Nix
+# closure and replacing the Go toolchain. No build credentials or network.
+ARG TARGETARCH
+RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/test-rust.sh \
+    set -eu; \
+    case "$TARGETARCH" in \
+      amd64) host=x86_64-unknown-linux-gnu ;; \
+      arm64) host=aarch64-unknown-linux-gnu ;; \
+      *) exit 1 ;; \
+    esac; \
+    test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.1; \
+    sh /tmp/test-rust.sh 1.100.1 "$host" x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin
 
 ENTRYPOINT ["/bin/tini", "--", "/bin/hanzo-runner-init"]
 CMD ["sleep", "infinity"]

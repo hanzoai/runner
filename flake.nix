@@ -24,6 +24,7 @@
           home = "/home/${user}";
           work = "/work";
           dataDir = "/data";
+          rust = pkgs.callPackage ./scripts/rust-toolchain.nix { };
 
           runnerPackages = (with pkgs; [
             bashInteractive
@@ -60,8 +61,7 @@
             (lib.lowPrio clang)
             (lib.getLib llvmPackages.libclang)
             pkg-config
-            (rustPackages_1_89.rustc or rustc)
-            (rustPackages_1_89.cargo or cargo)
+            rust
             stdenv.cc.libc
             kubectl
             skopeo
@@ -188,6 +188,7 @@ EOF
               "$out/bin/perl" -e 'exit 0'
               test -x "$out/bin/clang"
               test -r "$out/lib/libclang.so"
+              PATH="$out/bin:$PATH" sh ${./scripts/test-rust.sh} ${rust.version} ${lib.concatStringsSep " " rust.targets}
             '';
           };
 
@@ -241,7 +242,7 @@ EOF
           };
         in
         {
-          inherit runnerEnv;
+          inherit runnerEnv rust;
           runner = runnerImage;
           hanzo-os-runner = runnerImage;
           default = runnerImage;

@@ -52,11 +52,11 @@ for forbidden in \
   "$plain_http" \
   "$svc_cluster" \
   "$svc_hanzo"; do
-  if grep -Fq "$forbidden" "$root/Dockerfile" "$root/hanzo.yml" "$root/flake.nix" "$root/LLM.md"; then
+  if grep -Fq "$forbidden" "$root/Dockerfile" "$root/hanzo.yml" "$root/flake.nix" "$root/scripts/rust-toolchain.nix" "$root/scripts/test-rust.sh" "$root/LLM.md"; then
     fail "forbidden legacy/insecure token '$forbidden' found in Dockerfile, hanzo.yml, flake.nix, or LLM.md"
   fi
 done
-echo "ok: Dockerfile, hanzo.yml, flake.nix, and LLM.md pass zero-git-runner/zero-vendor/zero-HTTP/zero-.svc audit"
+echo "ok: runner build and documentation files pass zero-git-runner/zero-vendor/zero-HTTP/zero-.svc audit"
 
 # 4. Required sovereign components in Dockerfile, hanzo.yml, and flake.nix.
 grep -Fq "repo: oci.hanzo.ai/hanzoai/runner" "$root/hanzo.yml" || fail "hanzo.yml must publish oci.hanzo.ai/hanzoai/runner"
@@ -65,10 +65,16 @@ grep -Fq "FROM scratch" "$root/Dockerfile" || fail "Dockerfile final stage must 
 grep -Fq "/rootfs/bin/runner" "$root/Dockerfile" || fail "Dockerfile must build /rootfs/bin/runner directly from repo source"
 grep -Fq "ENTRYPOINT [\"/bin/tini\", \"--\", \"/bin/hanzo-runner-init\"]" "$root/Dockerfile" || fail "Dockerfile must use tini + /bin/hanzo-runner-init"
 grep -Fq "https://oci.zt" "$root/flake.nix" || fail "flake.nix must configure Pure-PQ https://oci.zt mirror"
+sh -n "$root/scripts/test-rust.sh" || fail "invalid toolchain smoke test"
+grep -Fq 'version = "1.100.1";' "$root/scripts/rust-toolchain.nix" || fail "runner must pin Rust 1.100.1"
+grep -Fq 'sh ${./scripts/test-rust.sh}' "$root/flake.nix" || fail "runnerEnv must test the installed compiler"
+grep -Fq 'sh /tmp/test-rust.sh 1.100.1 "$host" x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin' "$root/Dockerfile" || fail "final image must compile all supported Rust targets"
+grep -Fq 'test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.1' "$root/Dockerfile" || fail "final image must verify bundled Go"
 
 if command -v nix-instantiate >/dev/null 2>&1; then
   if nix-instantiate --parse "$root/flake.nix" >/dev/null; then
     echo "ok: nix-instantiate --parse flake.nix"
+    nix-instantiate --parse "$root/scripts/rust-toolchain.nix" >/dev/null || fail "invalid Rust toolchain expression"
   else
     fail "nix-instantiate --parse flake.nix failed"
   fi

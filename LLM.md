@@ -28,6 +28,13 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
 - **Bounded Compiler Concurrency & Shared `/cache`**:
   - Defaults `GOFLAGS=-p=2` and `CARGO_BUILD_JOBS=2` when unset so guest RSS
     stays bounded inside right-sized `1–3 GiB` microVMs.
+  - Rust 1.100.1 and Cargo use the SHA256-pinned GNU release archives in
+    `scripts/rust-toolchain.nix`. Nix resolves the loader, libgcc and zlib
+    in the image closure. Both Linux architectures include their native
+    standard library, Windows GNU x64 and both Darwin standard libraries.
+    Jobs still supply their cross linkers and platform SDKs. Check
+    `rustc --print target-libdir --target "$target"` for libstd before
+    attempting to install a target. The runner does not require rustup.
   - The pinned image provides CMake, Perl and libclang for Rust native dependencies.
     CMake inherits Cargo's job limit unless the job supplies a tighter limit.
   - Auto-detects mounted read-only `/cache` (`GOMODCACHE=/cache/gomod`,
@@ -47,6 +54,11 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
      `/work`, defaulting to `sleep infinity` when started interactively.
 
 ## Validation
+
+The Nix environment tests the exact Rust and Cargo release, runs an offline
+crate requiring Rust 1.94.1 and compiles an object for every cross target.
+The final image repeats this check with networking disabled as the job user
+and verifies the bundled Go 1.27.1 version before publication.
 
 Run the entrypoint checks with an isolated guest environment. Each broker needs its own registration directory so a previous case cannot skip registration.
 
