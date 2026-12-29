@@ -13,6 +13,16 @@
       version = lib.removeSuffix "\n" (builtins.readFile ./runner.version);
     in
     {
+      # Offline per-architecture candidate only. Release custody stays with Factory.
+      lib.nativeRunner = { system, inputs }:
+        assert builtins.elem system systems;
+        assert self ? rev && inputs.runnerRevision == self.rev;
+        import ./scripts/native-runner.nix {
+          inherit inputs version;
+          pkgs = import nixpkgs { inherit system; };
+          runnerEnv = self.packages.${system}.runnerEnv;
+        };
+
       packages = forLinux (system: pkgs:
         let
           inherit (pkgs) buildEnv dockerTools runCommand writeTextDir;

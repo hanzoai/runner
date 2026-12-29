@@ -1,0 +1,38 @@
+{
+  "User": "1000:1000",
+  "WorkingDir": "/work",
+  "Entrypoint": ["/bin/tini", "--", "/bin/hanzo-runner-init"],
+  "Cmd": ["sleep", "infinity"],
+  "Env": [
+    "PATH=/home/sandbox/.local/bin:/usr/local/go/bin:/usr/local/bin:/bin",
+    "HOME=/home/sandbox",
+    "HANZO_WORK_DIR=/work",
+    "HANZO_DATA_DIR=/data",
+    "HANZO_VM_RUNTIME=hanzo-vm",
+    "HANZO_OCI_REGISTRY=https://oci.zt",
+    "HANZO_PQ_CA_CERT=/etc/hanzo/pq-zap-tls/ca.crt",
+    "RUNNER_TOOL_CACHE=/opt/hostedtoolcache",
+    "PKG_CONFIG_PATH=/lib/pkgconfig:/share/pkgconfig",
+    "GOFLAGS=-p=2",
+    "GOTOOLCHAIN=auto",
+    "CARGO_BUILD_JOBS=2",
+    "CMAKE_BUILD_PARALLEL_LEVEL=2",
+    "LIBCLANG_PATH=/lib",
+    "LANG=C.UTF-8",
+    "LC_ALL=C.UTF-8",
+    "TZ=UTC",
+    "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt",
+    "SSL_CERT_DIR=/etc/ssl/certs:/etc/hanzo/pq-zap-tls",
+    "GIT_SSL_CAINFO=/etc/ssl/certs/ca-bundle.crt",
+    "PIP_DISABLE_PIP_VERSION_CHECK=1",
+    "NPM_CONFIG_FUND=false"
+  ],
+  "Labels": {
+    "org.opencontainers.image.title": "Hanzo OS Unified Native Runner",
+    "org.opencontainers.image.vendor": "Hanzo AI",
+    "org.opencontainers.image.source": "https://factory.hanzo.ai/hanzoai/runner",
+    "org.opencontainers.image.licenses": "MIT",
+    "ai.hanzo.os.class": "runner",
+    "ai.hanzo.vm.runtime": "hanzo-vm"
+  }
+}
