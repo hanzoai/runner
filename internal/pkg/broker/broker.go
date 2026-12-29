@@ -61,6 +61,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/hanzoai/runner/internal/pkg/custody"
@@ -503,6 +504,17 @@ func (b *Broker) authorize(ctx context.Context, presented string) (factory.Crede
 	return factory.Credential{UUID: uuid, Token: "Bearer " + token}, nil
 }
 
+// retryTokenTransport is only for IAM before enrollment. Once a request may
+// have reached Factory, a timeout is ambiguous and must never signal a retry.
+func retryTokenTransport(err error) bool {
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial" && (errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH))
+}
+
 // register admits one registration, held under the lock so two cannot race, and pins the pod's
 // (ephemeral + job) or host's (non-ephemeral, owner, name, labels) attributes. Any caller-supplied
 // handle or credential is stripped. A registration Hanzo Factory refuses is not spent.
@@ -514,6 +526,11 @@ func (b *Broker) register(ctx context.Context, in *factory.RegisterIn) (*factory
 	}
 	token, err := b.tokens.Token(ctx)
 	if err != nil {
+		// The job-bound runner already backs off on 503. Here it is safe:
+		// we hold the one-registration lock and have not forwarded anything.
+		if !b.host() && ctx.Err() == nil && retryTokenTransport(err) {
+			return nil, zip.Errorf(503, "IAM unavailable before runner registration")
+		}
 		slog.Error("broker: iam token failed", "op", "register", "err", err)
 		return nil, zip.Errorf(502, "iam token: %v", err)
 	}

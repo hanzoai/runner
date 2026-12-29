@@ -1,0 +1,121 @@
+// Copyright 2026 Hanzo AI, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package broker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/hanzoai/runner/internal/pkg/client"
+	"github.com/stretchr/testify/require"
+	"github.com/valyala/fasthttp"
+	factory "hanzo.ai/git/modules/actions/runner"
+	"zap-proto.io/zip"
+)
+
+type coldToken struct {
+	calls atomic.Int32
+	err   error
+}
+
+func (c *coldToken) Token(context.Context) (string, error) {
+	if c.calls.Add(1) == 1 {
+		return "", c.err
+	}
+	return "fixture", nil
+}
+
+func TestPreEnrollmentOnlyTransientIAMCanRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		job      int64
+		canceled bool
+		want     int
+	}{
+		{"timeout", fmt.Errorf("discover: %w", context.DeadlineExceeded), 9, false, 503},
+		{"dial", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, 9, false, 503},
+		{"refusal", errors.New("403 Forbidden"), 9, false, 502},
+		{"invalid", errors.New("wrong issuer"), 9, false, 502},
+		{"timeout text", errors.New("context deadline exceeded"), 9, false, 502},
+		{"host", context.DeadlineExceeded, 0, false, 502},
+		{"canceled", context.DeadlineExceeded, 9, true, 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+			b := &Broker{job: tc.job, tokens: &coldToken{err: tc.err}}
+			_, err := b.register(ctx, &factory.RegisterIn{Name: "pod"})
+			require.Equal(t, tc.want, httpStatusOf(err))
+			require.Empty(t, b.uuid)
+		})
+	}
+}
+
+// Run both hops over private Unix sockets. The first IAM deadline has
+// to traverse the binary protocol and reach Forge's existing bounded retry.
+func TestPreEnrollmentTimeoutRegistersOnce(t *testing.T) {
+	var calls atomic.Int32
+	app := zip.New(zip.Config{DisableStartupMessage: true})
+	app.Post("/v1/runner/register", func(_ context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
+		calls.Add(1)
+		if !in.Ephemeral || in.Job != 9 || in.Token != "Bearer fixture" || in.UUID != "" {
+			return nil, zip.ErrForbidden("identity changed")
+		}
+		return &factory.RegisterOut{Runner: factory.Identity{UUID: "single-handle", Ephemeral: true, ID: 1, Name: in.Name}}, nil
+	})
+	upstream := serveBroker(t, &Broker{app: app}, "zap+unix")
+	tok := &coldToken{err: fmt.Errorf("token: %w", &url.Error{Op: "Post", URL: "https://iam.invalid", Err: context.DeadlineExceeded})}
+	b := &Broker{job: 9, tokens: tok, conn: dialZAP(t, strings.TrimPrefix(upstream, "zap+unix://"))}
+	cl := registrationClient(t, b)
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	got, err := cl.Register(ctx, &factory.RegisterIn{Name: "pod"})
+	require.NoError(t, err)
+	require.Equal(t, "single-handle", got.Runner.UUID)
+	_, err = cl.Register(ctx, &factory.RegisterIn{Name: "pod"})
+	require.Equal(t, 403, httpStatusOf(err))
+	require.EqualValues(t, 2, tok.calls.Load())
+	require.EqualValues(t, 1, calls.Load())
+}
+
+func registrationClient(t *testing.T, b *Broker) *client.Forge {
+	t.Helper()
+	b.app = b.buildApp()
+	t.Setenv("HANZO_RUNNER_BROKER", serveBroker(t, b, "zap+unix"))
+	cli, err := client.New("https://factory.invalid", "", client.Brokered{}, false, 3*time.Second)
+	require.NoError(t, err)
+	return cli
+}
+
+type lostReply struct{ calls atomic.Int32 }
+
+func (r *lostReply) Do(_ *fasthttp.Request, _ *fasthttp.Response) error {
+	r.calls.Add(1)
+	return context.DeadlineExceeded
+}
+
+func TestRegistrationTimeoutAfterSubmissionIsNeverRetried(t *testing.T) {
+	reply := &lostReply{}
+	zip.RegisterTransport("lost-registration", zip.Transport{Dial: func(string) zip.Client { return reply }})
+	b := &Broker{job: 9, tokens: token("fixture"), conn: dialZAP(t, "lost-registration://fixture")}
+	c := registrationClient(t, b)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := c.Register(ctx, &factory.RegisterIn{Name: "pod"})
+	require.Error(t, err)
+	require.NotEqual(t, 503, httpStatusOf(err))
+	require.EqualValues(t, 1, reply.calls.Load())
+}

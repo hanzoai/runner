@@ -178,12 +178,13 @@ func (a *Account) do(req *http.Request, into any) error {
 		return err
 	}
 	defer resp.Body.Close()
+	// A refusal is definitive even if reading its error body would time out.
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s", resp.Status)
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s", resp.Status)
 	}
 	return json.Unmarshal(body, into)
 }
