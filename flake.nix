@@ -197,11 +197,33 @@ EOF
             ${builtins.readFile ./scripts/hanzo-test-postgres.sh}
           '';
 
+          # The desktop app links WebKitGTK. Only the .pc files are linked in: each
+          # names its headers and libraries by store path, so the image holds them
+          # and none stands beside the libraries of the tools above.
+          desktop = pkgs.runCommandCC "hanzo-runner-desktop" {
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = with pkgs; [
+              webkitgtk_4_1
+              gtk3
+              libsoup_3
+              librsvg
+              libayatana-appindicator
+              alsa-lib
+              dbus
+            ];
+          } ''
+            mkdir -p "$out/lib/pkgconfig"
+            IFS=: read -ra dirs <<<"$PKG_CONFIG_PATH"
+            find "''${dirs[@]}" -maxdepth 1 -name '*.pc' -exec ln -sft "$out/lib/pkgconfig" {} +
+            PKG_CONFIG_PATH="$out/lib/pkgconfig" bash ${./scripts/test-desktop.sh}
+          '';
+
           runnerEnv = buildEnv {
             name = "hanzo-os-runner-env-${version}";
             paths = runnerPackages ++ [
               vmTools
               postgresTest
+              desktop
               hanzoRunnerInit
               passwd
               group

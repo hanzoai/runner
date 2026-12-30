@@ -9,7 +9,7 @@ case "$arch:$(uname -sm)" in
   "arm64:Linux aarch64") machine=AArch64 ;;
   *) echo "native Linux runner architecture required" >&2; exit 1 ;;
 esac
-[[ $version == 1.0.5 && $revision =~ ^[0-9a-f]{40}$ && $inputsHash =~ ^[0-9a-f]{64}$ ]]
+[[ $version == 1.0.6 && $revision =~ ^[0-9a-f]{40}$ && $inputsHash =~ ^[0-9a-f]{64}$ ]]
 for tool in "$goTree/bin/go" "$goTree/bin/gofmt"; do test -x "$tool"; done
 [[ $(head -n1 "$goTree/VERSION") == go1.27.5 ]]
 for file in "$runnerBin" "$spaBin" "$cliBin" "$goTree/bin/go" "$goTree/bin/gofmt"; do

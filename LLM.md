@@ -46,6 +46,8 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
     user over a private Unix socket and shuts down when the command exits.
     Both image paths check peer login, error propagation and cleanup offline.
     No SQL credentials or external database are needed.
+  - `pkg-config` finds WebKitGTK 4.1, GTK 3, libsoup 3, ALSA and D-Bus for the
+    desktop app. Both image paths link and run a program against them offline.
   - Auto-detects mounted read-only `/cache` (`GOMODCACHE=/cache/gomod`,
     `PNPM_STORE_PATH=/cache/pnpm`).
 - **Workloads, One Image (`/bin/hanzo-runner-init` under `tini`)**:
