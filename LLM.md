@@ -41,6 +41,11 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
     `unshare` clients. Both image paths check them offline as the job user.
     The smoke test uses an ext4 dry run on a scratch file and version queries.
     No host system bus, block devices or extra privileges are needed.
+  - Run database tests with `hanzo-test-postgres APP_TEST_POSTGRES_DSN command args...`.
+    The pinned PostgreSQL 17 server starts on demand, accepts only the job
+    user over a private Unix socket and shuts down when the command exits.
+    Both image paths check peer login, error propagation and cleanup offline.
+    No SQL credentials or external database are needed.
   - Auto-detects mounted read-only `/cache` (`GOMODCACHE=/cache/gomod`,
     `PNPM_STORE_PATH=/cache/pnpm`).
 - **Workloads, One Image (`/bin/hanzo-runner-init` under `tini`)**:

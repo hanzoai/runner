@@ -190,10 +190,18 @@ EOF
             sh ${./scripts/test-vm-tools.sh} "$out"
           '';
 
+          # Only this command exposes the pinned database tools. A test
+          # cluster lives for one command inside an unprivileged job.
+          postgresTest = pkgs.writeShellScriptBin "hanzo-test-postgres" ''
+            export PATH=${lib.makeBinPath [ pkgs.postgresql_17 ]}:$PATH
+            ${builtins.readFile ./scripts/hanzo-test-postgres.sh}
+          '';
+
           runnerEnv = buildEnv {
             name = "hanzo-os-runner-env-${version}";
             paths = runnerPackages ++ [
               vmTools
+              postgresTest
               hanzoRunnerInit
               passwd
               group
@@ -212,6 +220,7 @@ EOF
               test -x "$out/bin/clang"
               test -r "$out/lib/libclang.so"
               sh ${./scripts/test-vm-tools.sh} "$out"
+              PATH="$out/bin:$PATH" sh ${./scripts/test-postgres.sh} "$out"
               PATH="$out/bin:$PATH" sh ${./scripts/test-rust.sh} ${rust.version} ${lib.concatStringsSep " " rust.targets}
             '';
           };
@@ -266,7 +275,7 @@ EOF
           };
         in
         {
-          inherit runnerEnv rust vmTools;
+          inherit runnerEnv rust vmTools postgresTest;
           runner = runnerImage;
           hanzo-os-runner = runnerImage;
           default = runnerImage;

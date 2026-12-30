@@ -51,8 +51,8 @@ separate. No push capability or signing key is required for assembly.
    Allow staging space for the closure copy, tar and compressed layout.
 3. Start each candidate with its unchanged entrypoint in a disposable,
    networkless Hanzo VM using UID/GID 1000. Override only the image command
-   with `sh /checks/test-native-image.sh` and mount that script, `test-vm-tools.sh`
-   and `test-rust.sh` read-only in `/checks`. No production identities. Verify
+   with `sh /checks/test-native-image.sh` and mount that script, `test-vm-tools.sh`,
+   `test-postgres.sh` and `test-rust.sh` read-only in `/checks`. No production identities. Verify
    real Go and Rust toolchain execution and the existing broker/PQ tests.
 4. Require both platforms, provenance, SBOM, the existing release authorization
    and registry read-back through Factory before approving any release.
