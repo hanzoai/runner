@@ -114,6 +114,9 @@ RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
     chmod 1777 /rootfs/tmp /rootfs/var/tmp /rootfs/work /rootfs/data /rootfs/run/hanzo-broker; \
     chown -R 1000:1000 /rootfs/opt/hostedtoolcache /rootfs/work /rootfs/data /rootfs/home/sandbox
 
+# Both native builders now have the locked source and jq. Evaluate offline.
+RUN --network=none PATH="$(cat /tmp/env-path)/bin:$PATH" bash scripts/test-native-eval.sh
+
 FROM scratch
 
 COPY --from=nix-builder /rootfs/ /
@@ -156,6 +159,7 @@ WORKDIR /work
 ARG TARGETARCH
 RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/test-rust.sh \
     --mount=type=bind,source=scripts/test-vm-tools.sh,target=/tmp/test-vm-tools.sh \
+    --mount=type=bind,source=scripts/test-bun.sh,target=/tmp/test-bun.sh \
     --mount=type=bind,source=scripts/test-postgres.sh,target=/tmp/test-postgres.sh \
     set -eu; \
     case "$TARGETARCH" in \
@@ -165,6 +169,7 @@ RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/tes
     esac; \
     test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.5; \
     sh /tmp/test-vm-tools.sh; \
+    sh /tmp/test-bun.sh; \
     sh /tmp/test-postgres.sh; \
     sh /tmp/test-rust.sh 1.100.1 "$host" x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin
 

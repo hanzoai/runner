@@ -36,6 +36,22 @@
           dataDir = "/data";
           rust = pkgs.callPackage ./scripts/rust-toolchain.nix { };
 
+          # Release SHASUMS256.txt. The baseline x64 binary supports guests without AVX2.
+          bunVersion = "1.3.9";
+          bunArchive = arch: sha256: pkgs.fetchurl {
+            url = "https://github.com/oven-sh/bun/releases/download/bun-v${bunVersion}/bun-linux-${arch}.zip";
+            inherit sha256;
+          };
+          bunSources = {
+            x86_64-linux = bunArchive "x64-baseline" "104d4d037f4b35e10215c0507e1779691f39c57bd91ddeefe11cad781e3fc4b9";
+            aarch64-linux = bunArchive "aarch64" "a2c2862bcc1fd1c0b3a8dcdc8c7efb5e2acd871eb20ed2f17617884ede81c844";
+          };
+          runnerBun = pkgs.bun.overrideAttrs (_: {
+            version = bunVersion;
+            src = bunSources.${system};
+            passthru.sources = bunSources;
+          });
+
           runnerPackages = (with pkgs; [
             bashInteractive
             coreutils
@@ -62,7 +78,10 @@
             procps
             tini
             python3
+            runnerBun
             nodejs_22
+            pnpm
+            yarn
             go
             gcc
             gnumake
@@ -81,10 +100,6 @@
           ])
           ++ lib.optional (pkgs ? uv) pkgs.uv
           ++ lib.optional (pkgs ? yq-go) pkgs.yq-go
-          ++ lib.optional (pkgs ? pnpm) pkgs.pnpm
-          ++ lib.optional (pkgs ? yarn) pkgs.yarn
-          ++ lib.optional (pkgs ? bun) pkgs.bun
-
           ++ lib.optional (pkgs ? lld) pkgs.lld
           ++ lib.optional (pkgs ? openssl) pkgs.openssl
           ++ lib.optional (pkgs ? openssl && pkgs.openssl ? dev) pkgs.openssl.dev
@@ -220,6 +235,7 @@ EOF
               test -x "$out/bin/clang"
               test -r "$out/lib/libclang.so"
               sh ${./scripts/test-vm-tools.sh} "$out"
+              PATH="$out/bin:$PATH" sh ${./scripts/test-bun.sh} "$out"
               PATH="$out/bin:$PATH" sh ${./scripts/test-postgres.sh} "$out"
               PATH="$out/bin:$PATH" sh ${./scripts/test-rust.sh} ${rust.version} ${lib.concatStringsSep " " rust.targets}
             '';
@@ -275,7 +291,7 @@ EOF
           };
         in
         {
-          inherit runnerEnv rust vmTools postgresTest;
+          inherit runnerEnv runnerBun rust vmTools postgresTest;
           runner = runnerImage;
           hanzo-os-runner = runnerImage;
           default = runnerImage;

@@ -35,6 +35,12 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
     Jobs still supply their cross linkers and platform SDKs. Check
     `rustc --print target-libdir --target "$target"` for libstd before
     attempting to install a target. The runner does not require rustup.
+  - Both Linux images ship Bun 1.3.9. Nix verifies the release SHA256 for
+    ARM64 and baseline x64. Node 22 runs JavaScript actions. npm, pnpm, Yarn
+    and Corepack remain available for projects with pinned package managers.
+    Runner 1.0.6 checks Bun and bunx on the job PATH, runs TypeScript and
+    checks Node and Corepack offline on amd64 and arm64.
+    Each builder evaluates both Nix targets using the locked source.
   - The pinned image provides CMake, Perl and libclang for Rust native dependencies.
     CMake inherits Cargo's job limit unless the job supplies a tighter limit.
   - Node tests use the locked `mke2fs` and its config, `systemctl`, `nft` and
@@ -58,7 +64,7 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
      `runner oci-push`, `kubectl`, `skopeo`, `git`, `openssh`, `jq`, and `zstd`
      over Pure-PQ `https://oci.zt`.
   3. **Agentic Sandboxes (`/v1/dev`, `/v1/agent`, `hanzo dev`)**: Ships `hanzo`,
-     `go`, `rustc`, `cargo`, `nodejs_22`, `python3`, `uv`, `gcc`, `gnumake`,
+     `go`, `rustc`, `cargo`, `bun`, `nodejs_22`, `python3`, `uv`, `gcc`, `gnumake`,
      `pkg-config`, `ripgrep`, and `fd` as non-root `uid=1000` (`sandbox`) in
      `/work`, defaulting to `sleep infinity` when started interactively.
 

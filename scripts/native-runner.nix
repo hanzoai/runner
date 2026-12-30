@@ -14,7 +14,7 @@ let
   closure = pkgs.closureInfo { rootPaths = [ runnerEnv ]; };
   commit = x: builtins.match "[0-9a-f]{40}" x != null;
 in
-assert version == "1.0.5";
+assert version == "1.0.6";
 assert builtins.attrNames inputs == [
   "arch" "cliRevision" "cliSha256" "goNarSha256" "runnerRevision" "runnerSha256" "spaRevision" "spaSha256"
 ];

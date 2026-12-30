@@ -1,6 +1,6 @@
 # Factory native runner candidate
 
-This is an offline assembly step for runner 1.0.5. It produces one OCI layout on
+This is an offline assembly step for runner 1.0.6. It produces one OCI layout on
 one native Linux architecture. It is intentionally separate from the current
 Dockerfile and release workflows. The older flake package named `runner`
 contains the tool environment alone and is insufficient for release.
@@ -30,7 +30,7 @@ upload or substitution of those inputs is part of the recipe.
 | goNarSha256 | recursive NAR digest of the approved Go 1.27.5 tree |
 
 All revisions and hashes are lowercase hexadecimal. Fixed-output names are
-`runner-1.0.5-<arch>-<component>` with components `runner`, `spa`, `hanzo`,
+`runner-1.0.6-<arch>-<component>` with components `runner`, `spa`, `hanzo`,
 `go-1.27.5`. The layout records the source revision, version and digest of
 the Nix JSON input record. The digest binds bytes to the record. Factory
 must independently authenticate that record. Keep build and push roles
@@ -39,8 +39,9 @@ separate. No push capability or signing key is required for assembly.
 ## Required gates before enabling publication
 
 1. Run `sh scripts/test-runner.sh` for the actual initialization, PQ and
-   credential tests. Run `bash scripts/test-native-eval.sh` with the locked
-   nixpkgs source pre-staged in the isolated Nix store. This evaluates both
+   credential tests. With Nix installed this also runs `bash scripts/test-native-eval.sh`.
+   Each Linux image build runs it offline after the locked nixpkgs source has
+   been staged in the isolated Nix store. This evaluates both
    native derivations with fixtures, checks fixed-output custody and rejects
    mismatched inputs without building or fetching.
    Run `bash scripts/test-native-runner.sh` on each native
@@ -52,8 +53,9 @@ separate. No push capability or signing key is required for assembly.
 3. Start each candidate with its unchanged entrypoint in a disposable,
    networkless Hanzo VM using UID/GID 1000. Override only the image command
    with `sh /checks/test-native-image.sh` and mount that script, `test-vm-tools.sh`,
-   `test-postgres.sh` and `test-rust.sh` read-only in `/checks`. No production identities. Verify
-   real Go and Rust toolchain execution and the existing broker/PQ tests.
+   `test-bun.sh`, `test-postgres.sh` and `test-rust.sh` read-only in `/checks`.
+   No production identities. Verify native Go, Rust, Bun and Node execution
+   and the existing broker/PQ tests.
 4. Require both platforms, provenance, SBOM, the existing release authorization
    and registry read-back through Factory before approving any release.
    Until those checks exist in the service this layout is a candidate only.

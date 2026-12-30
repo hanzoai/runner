@@ -27,5 +27,6 @@ jobs:
     # Runners are consumed by immutable digest. Queuing the build alone
     # cannot prove that both architecture images and the version exist.
     with:
+      test-runners: '["linux-amd64","linux-arm64"]'
       wait: 'true'
     secrets: inherit

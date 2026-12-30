@@ -52,7 +52,7 @@ for forbidden in \
   "$plain_http" \
   "$svc_cluster" \
   "$svc_hanzo"; do
-  if grep -Fq "$forbidden" "$root/Dockerfile" "$root/hanzo.yml" "$root/flake.nix" "$root/scripts/rust-toolchain.nix" "$root/scripts/test-rust.sh" "$root/LLM.md"; then
+  if grep -Fq "$forbidden" "$root/Dockerfile" "$root/hanzo.yml" "$root/flake.nix" "$root/scripts/rust-toolchain.nix" "$root/scripts/test-rust.sh" "$root/scripts/test-bun.sh" "$root/LLM.md"; then
     fail "forbidden legacy/insecure token '$forbidden' found in Dockerfile, hanzo.yml, flake.nix, or LLM.md"
   fi
 done
@@ -61,12 +61,20 @@ echo "ok: runner build and documentation files pass zero-git-runner/zero-vendor/
 # 4. Required sovereign components in Dockerfile, hanzo.yml, and flake.nix.
 grep -Fq "repo: oci.hanzo.ai/hanzoai/runner" "$root/hanzo.yml" || fail "hanzo.yml must publish oci.hanzo.ai/hanzoai/runner"
 grep -Fq "platforms: [linux/amd64, linux/arm64]" "$root/hanzo.yml" || fail "hanzo.yml must target linux/amd64 and linux/arm64"
+grep -Fxq "      test-runners: '[\"linux-amd64\",\"linux-arm64\"]'" "$root/.hanzo/workflows/cicd.yml" || fail "CI must test both native architectures"
 grep -Eq "^      wait: 'true'$" "$root/.hanzo/workflows/cicd.yml" || fail "release must wait for the published runner image"
 grep -Fq "FROM scratch" "$root/Dockerfile" || fail "Dockerfile final stage must be FROM scratch"
 grep -Fq "/rootfs/bin/runner" "$root/Dockerfile" || fail "Dockerfile must build /rootfs/bin/runner directly from repo source"
 grep -Fq "ENTRYPOINT [\"/bin/tini\", \"--\", \"/bin/hanzo-runner-init\"]" "$root/Dockerfile" || fail "Dockerfile must use tini + /bin/hanzo-runner-init"
 grep -Fq "https://oci.zt" "$root/flake.nix" || fail "flake.nix must configure Pure-PQ https://oci.zt mirror"
 sh -n "$root/scripts/test-rust.sh" || fail "invalid toolchain smoke test"
+bash -n "$root/scripts/test-native-eval.sh" || fail "invalid locked Nix evaluation"
+grep -Fq 'bash scripts/test-native-eval.sh' "$root/Dockerfile" || fail "image builder must evaluate both architectures"
+sh -n "$root/scripts/test-bun.sh" || fail "invalid Bun smoke test"
+grep -Fq 'bunVersion = "1.3.9";' "$root/flake.nix" || fail "runner must pin Bun 1.3.9"
+grep -Fq 'sh ${./scripts/test-bun.sh} "$out"' "$root/flake.nix" || fail "Nix must execute the Bun checks"
+grep -Fq 'sh /tmp/test-bun.sh' "$root/Dockerfile" || fail "final image must test Bun"
+grep -Fq '/test-bun.sh"' "$root/scripts/test-native-image.sh" || fail "native image must test Bun"
 sh -n "$root/scripts/test-vm-tools.sh" || fail "invalid VM tool smoke test"
 grep -Fq 'sh ${./scripts/test-vm-tools.sh} "$out"' "$root/flake.nix" || fail "Nix must execute the VM tool checks"
 grep -Fq 'sh /tmp/test-vm-tools.sh' "$root/Dockerfile" || fail "final image must test VM tools"
@@ -87,6 +95,7 @@ if command -v nix-instantiate >/dev/null 2>&1; then
   if nix-instantiate --parse "$root/flake.nix" >/dev/null; then
     echo "ok: nix-instantiate --parse flake.nix"
     nix-instantiate --parse "$root/scripts/rust-toolchain.nix" >/dev/null || fail "invalid Rust toolchain expression"
+    bash "$root/scripts/test-native-eval.sh" || fail "locked native runner evaluation failed"
   else
     fail "nix-instantiate --parse flake.nix failed"
   fi
