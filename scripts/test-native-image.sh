@@ -5,7 +5,7 @@ set -eu
 test "$(id -u):$(id -g)" = 1000:1000
 test "$PWD" = /work
 test "$HOME" = /home/sandbox
-test "$(cat /etc/runner-version)" = 1.0.6
+test "$(cat /etc/runner-version)" = 1.0.7
 test "$HANZO_VM_RUNTIME" = hanzo-vm
 test "$HANZO_OCI_REGISTRY" = https://oci.zt
 test "$HANZO_PQ_CA_CERT" = /etc/hanzo/pq-zap-tls/ca.crt
@@ -24,6 +24,7 @@ test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.5
 sh "$(dirname "$0")/test-vm-tools.sh"
 sh "$(dirname "$0")/test-bun.sh"
 sh "$(dirname "$0")/test-postgres.sh"
+sh "$(dirname "$0")/test-desktop.sh"
 case "$(uname -m):$(GOTOOLCHAIN=local go env GOHOSTARCH)" in
   x86_64:amd64) host=x86_64-unknown-linux-gnu ;;
   aarch64:arm64) host=aarch64-unknown-linux-gnu ;;

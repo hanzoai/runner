@@ -38,7 +38,7 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
   - Both Linux images ship Bun 1.3.9. Nix verifies the release SHA256 for
     ARM64 and baseline x64. Node 22 runs JavaScript actions. npm, pnpm, Yarn
     and Corepack remain available for projects with pinned package managers.
-    Runner 1.0.6 checks Bun and bunx on the job PATH, runs TypeScript and
+    Runner 1.0.7 checks Bun and bunx on the job PATH, runs TypeScript and
     checks Node and Corepack offline on amd64 and arm64.
     Each builder evaluates both Nix targets using the locked source.
   - The pinned image provides CMake, Perl and libclang for Rust native dependencies.
@@ -52,6 +52,8 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
     user over a private Unix socket and shuts down when the command exits.
     Both image paths check peer login, error propagation and cleanup offline.
     No SQL credentials or external database are needed.
+  - `pkg-config` finds WebKitGTK 4.1, GTK 3, libsoup 3, ALSA and D-Bus for the
+    desktop app. Both image paths link and run a program against them offline.
   - Auto-detects mounted read-only `/cache` (`GOMODCACHE=/cache/gomod`,
     `PNPM_STORE_PATH=/cache/pnpm`).
 - **Workloads, One Image (`/bin/hanzo-runner-init` under `tini`)**:

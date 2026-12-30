@@ -1,6 +1,6 @@
 # Factory native runner candidate
 
-This is an offline assembly step for runner 1.0.6. It produces one OCI layout on
+This is an offline assembly step for runner 1.0.7. It produces one OCI layout on
 one native Linux architecture. It is intentionally separate from the current
 Dockerfile and release workflows. The older flake package named `runner`
 contains the tool environment alone and is insufficient for release.
@@ -30,7 +30,7 @@ upload or substitution of those inputs is part of the recipe.
 | goNarSha256 | recursive NAR digest of the approved Go 1.27.5 tree |
 
 All revisions and hashes are lowercase hexadecimal. Fixed-output names are
-`runner-1.0.6-<arch>-<component>` with components `runner`, `spa`, `hanzo`,
+`runner-1.0.7-<arch>-<component>` with components `runner`, `spa`, `hanzo`,
 `go-1.27.5`. The layout records the source revision, version and digest of
 the Nix JSON input record. The digest binds bytes to the record. Factory
 must independently authenticate that record. Keep build and push roles
