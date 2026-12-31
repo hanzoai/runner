@@ -38,6 +38,8 @@ type Forge struct {
 	tokens  Tokens // the owner's credential the runner runs with
 	conn    *zip.Conn
 	wire    *wire
+	patient *zip.Conn // for the claim and the first report, which a job starts by
+	slow    *wire     // patient's transport
 }
 
 var _ Client = (*Forge)(nil)
@@ -119,7 +121,17 @@ func New(address, uuid string, tokens Tokens, insecure bool, wait time.Duration)
 	if err != nil {
 		return nil, err
 	}
-	return &Forge{address: address, uuid: uuid, tokens: tokens, conn: conn, wire: w}, nil
+	// A job starts by its claim and first report, so those wait at least the longest
+	// wait between tries for their answer.
+	long := wait
+	if long > 0 {
+		long = max(long, longest)
+	}
+	patient, slow, err := dial(via, insecure, long)
+	if err != nil {
+		return nil, err
+	}
+	return &Forge{address: address, uuid: uuid, tokens: tokens, conn: conn, wire: w, patient: patient, slow: slow}, nil
 }
 
 // credential is what a call presents: the owner's bearer, and which of its runners is
@@ -395,25 +407,30 @@ const (
 // this host (unsent), or the edge answered 503 for want of a Factory to hand it to. The
 // claim and the first report are also sent again when the answer was lost: a 502, which is also how zip reports a
 // connection that failed after the request was sent, or a 504. Any other answer or failure
-// is returned at once.
-func call[In, Out any](ctx context.Context, f *Forge, op string, in *In) (*Out, error) {
+// is returned at once. dropped reports that an answer was lost on the way.
+func call[In, Out any](ctx context.Context, f *Forge, op string, in *In) (out *Out, dropped bool, err error) {
+	conn, wired := f.conn, f.wire
+	if op == claim || op == report {
+		conn, wired = f.patient, f.slow
+	}
 	for try := 1; ; try++ {
-		out, err := take(zip.Call[In, Out](ctx, f.conn, op, in))
+		out, err = take(zip.Call[In, Out](ctx, conn, op, in))
 		var fault *zip.HTTPError
 		status := 0
 		if errors.As(err, &fault) {
 			status = fault.Status
 		}
-		away := status == fasthttp.StatusServiceUnavailable || unsent(f.wire.last(op))
+		away := status == fasthttp.StatusServiceUnavailable || unsent(wired.last(op))
 		lost := (op == claim || op == report) && (status == fasthttp.StatusBadGateway || status == fasthttp.StatusGatewayTimeout)
+		dropped = dropped || lost && !away
 		if err == nil || try == tries || !away && !lost {
-			return out, err
+			return out, dropped, err
 		}
 		wait := min(time.Duration(try)*step, longest)
 		log.WithError(err).Warnf("%s: no answer from Hanzo Factory (try %d of %d); again in %s", op, try, tries, wait)
 		select {
 		case <-ctx.Done():
-			return nil, err
+			return nil, dropped, err
 		case <-time.After(wait):
 		}
 	}
@@ -425,7 +442,8 @@ func (f *Forge) Register(ctx context.Context, in *factory.RegisterIn) (*factory.
 		return nil, err
 	}
 	in.Credential = cred
-	return call[factory.RegisterIn, factory.RegisterOut](ctx, f, "post_runner_register", in)
+	out, _, err := call[factory.RegisterIn, factory.RegisterOut](ctx, f, "post_runner_register", in)
+	return out, err
 }
 
 func (f *Forge) Declare(ctx context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
@@ -434,7 +452,8 @@ func (f *Forge) Declare(ctx context.Context, in *factory.DeclareIn) (*factory.De
 		return nil, err
 	}
 	in.Credential = cred
-	return call[factory.DeclareIn, factory.DeclareOut](ctx, f, "post_runner_declare", in)
+	out, _, err := call[factory.DeclareIn, factory.DeclareOut](ctx, f, "post_runner_declare", in)
+	return out, err
 }
 
 func (f *Forge) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
@@ -443,9 +462,16 @@ func (f *Forge) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut,
 		return nil, err
 	}
 	in.Credential = cred
-	out, err := call[factory.TaskIn, factory.TaskOut](ctx, f, claim, in)
-	if err != nil || out == nil || out.Task == nil {
-		return out, err
+	out, dropped, err := call[factory.TaskIn, factory.TaskOut](ctx, f, claim, in)
+	if err != nil {
+		return nil, err
+	}
+	if out == nil || out.Task == nil {
+		// The lost answer may have carried the job, so this is not "no work".
+		if dropped {
+			return nil, errors.New("an answer to the claim was lost and no task came after it")
+		}
+		return out, nil
 	}
 	// Factory hands a task out again until a report of it arrives, so the task is given to
 	// the caller, and anything of it runs, only once Factory has taken the first one.
@@ -453,10 +479,24 @@ func (f *Forge) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut,
 		return nil, err
 	}
 	first := &factory.StateIn{Credential: cred, State: factory.State{ID: out.Task.ID}}
-	if _, err := call[factory.StateIn, factory.StateOut](ctx, f, report, first); err != nil {
+	held, _, err := call[factory.StateIn, factory.StateOut](ctx, f, report, first)
+	if err != nil {
 		return nil, fmt.Errorf("first report of task %d: %w", out.Task.ID, err)
 	}
-	return out, nil
+	if held.State.Result == factory.Pending {
+		return out, nil
+	}
+	// The task ended before it began: none of it runs. Reporting it cancelled settles one
+	// that is still cancelling.
+	log.Infof("task %d is %s before its first step; not run", out.Task.ID, held.State.Result)
+	if cred, err = f.credential(ctx); err != nil {
+		return nil, err
+	}
+	last := &factory.StateIn{Credential: cred, State: factory.State{ID: out.Task.ID, Result: factory.Cancelled, Stopped: time.Now().UnixNano()}}
+	if _, _, err := call[factory.StateIn, factory.StateOut](ctx, f, report, last); err != nil {
+		return nil, fmt.Errorf("report task %d cancelled: %w", out.Task.ID, err)
+	}
+	return &factory.TaskOut{Queue: out.Queue}, nil
 }
 
 func (f *Forge) State(ctx context.Context, in *factory.StateIn) (*factory.StateOut, error) {

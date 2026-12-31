@@ -113,15 +113,23 @@ func TestRunnerPanic(t *testing.T) {
 // the first requests the edge gives up on, and report answers each state report.
 func factoryEdge(t *testing.T, gone int32, report func() error) (client.Client, *atomic.Int32) {
 	t.Helper()
-	app := zip.New(zip.Config{DisableStartupMessage: true})
-	app.Post("/v1/runner/task", func(context.Context, *factory.TaskIn) (*factory.TaskOut, error) {
-		return &factory.TaskOut{Task: &factory.Task{ID: 42}}, nil
-	})
-	app.Post("/v1/runner/state", func(_ context.Context, in *factory.StateIn) (*factory.StateOut, error) {
+	return factoryServes(t, gone, &factory.Task{ID: 42}, func(in *factory.StateIn) (*factory.StateOut, error) {
 		if err := report(); err != nil {
 			return nil, err
 		}
 		return &factory.StateOut{State: in.State}, nil
+	})
+}
+
+// factoryServes is factoryEdge with the task a claim hands out and each report's answer.
+func factoryServes(t *testing.T, gone int32, task *factory.Task, state func(*factory.StateIn) (*factory.StateOut, error)) (client.Client, *atomic.Int32) {
+	t.Helper()
+	app := zip.New(zip.Config{DisableStartupMessage: true})
+	app.Post("/v1/runner/task", func(context.Context, *factory.TaskIn) (*factory.TaskOut, error) {
+		return &factory.TaskOut{Task: task}, nil
+	})
+	app.Post("/v1/runner/state", func(_ context.Context, in *factory.StateIn) (*factory.StateOut, error) {
+		return state(in)
 	})
 	require.NoError(t, app.Build())
 	ops := adaptor.FiberApp(app.Fiber())
@@ -137,6 +145,37 @@ func factoryEdge(t *testing.T, gone int32, report func() error) (client.Client, 
 	cli, err := client.New(edge.URL, "handle", token("iam-token"), false, 5*time.Second)
 	require.NoError(t, err)
 	return cli, asks
+}
+
+func TestEndedTaskRunsNothing(t *testing.T) {
+	for _, held := range []factory.Result{factory.Cancelled, factory.Success} {
+		t.Run(string(held), func(t *testing.T) {
+			sent := make(chan factory.Result, 2)
+			cli, _ := factoryServes(t, 0, &factory.Task{ID: 42}, func(in *factory.StateIn) (*factory.StateOut, error) {
+				sent <- in.State.Result
+				return &factory.StateOut{State: factory.State{ID: in.State.ID, Result: held}}, nil
+			})
+			require.NoError(t, Run(t.Context(), cli, func(context.Context, *factory.Task) error {
+				t.Error("an ended task ran")
+				return nil
+			}, time.Minute))
+			require.Len(t, sent, 2)
+			require.Equal(t, factory.Pending, <-sent)
+			require.Equal(t, factory.Cancelled, <-sent)
+		})
+	}
+}
+
+func TestEmptyAfterALostClaimFails(t *testing.T) {
+	cli, asks := factoryServes(t, 1, nil, func(*factory.StateIn) (*factory.StateOut, error) {
+		return nil, zip.ErrInternal("no task was handed out")
+	})
+	err := Run(t.Context(), cli, func(context.Context, *factory.Task) error {
+		t.Error("nothing was claimed")
+		return nil
+	}, time.Minute)
+	require.ErrorContains(t, err, "was lost")
+	require.Equal(t, int32(2), asks.Load())
 }
 
 func TestClaimRepeatsAfter504(t *testing.T) {

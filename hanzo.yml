@@ -11,6 +11,8 @@ images:
     platforms: [linux/amd64, linux/arm64]
 
 test:
+  - name: go
+    run: go test ./...
   - name: unified native hanzo-os runner supply-chain and entrypoint invariants
     run: |
       sh scripts/test-runner.sh
