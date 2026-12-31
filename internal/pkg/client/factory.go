@@ -29,10 +29,10 @@ import (
 	"zap-proto.io/zip"
 )
 
-// Forge is a live handle to one Hanzo Factory instance. Every operation is a
+// Factory is a live handle to one Hanzo Factory instance. Every operation is a
 // zip.Call addressed by the op's name, so the runner never spells a URL: Factory
 // registers POST /v1/runner/<name> and zip derives the name both ends use from it.
-type Forge struct {
+type Factory struct {
 	address string // as configured, and what a job is told Hanzo Factory is
 	uuid    string // the handle Hanzo Factory gave this runner; empty until it registers
 	tokens  Tokens // the owner's credential the runner runs with
@@ -42,7 +42,7 @@ type Forge struct {
 	slow    *wire     // patient's transport
 }
 
-var _ Client = (*Forge)(nil)
+var _ Client = (*Factory)(nil)
 
 // IsLoopbackHost reports whether host (without port or brackets) is loopback.
 func IsLoopbackHost(host string) bool {
@@ -53,8 +53,8 @@ func IsLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// ValidateForgeURL checks that address is an https:// URL (or loopback-only http:// / zap:// URL).
-func ValidateForgeURL(address string) (*url.URL, error) {
+// ValidateURL checks that address is an https:// URL (or loopback-only http:// / zap:// URL).
+func ValidateURL(address string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(address))
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "zap") {
 		return nil, fmt.Errorf("Hanzo Factory address %q is not an absolute URL", address)
@@ -99,13 +99,13 @@ func ParseBrokerUnixSocket(raw string) (string, bool, error) {
 // token tokens gives for it, and uuid, the handle Factory gave this runner when it
 // registered (empty while registering); wait bounds a call, and insecure accepts a
 // certificate this host does not trust.
-func New(address, uuid string, tokens Tokens, insecure bool, wait time.Duration) (*Forge, error) {
-	if _, err := ValidateForgeURL(address); err != nil {
+func New(address, uuid string, tokens Tokens, insecure bool, wait time.Duration) (*Factory, error) {
+	if _, err := ValidateURL(address); err != nil {
 		return nil, err
 	}
 	for _, envKey := range []string{"RUNNER_INSTANCE_URL", "RUNNER_URL"} {
 		if envURL := strings.TrimSpace(os.Getenv(envKey)); envURL != "" {
-			if _, err := ValidateForgeURL(envURL); err != nil {
+			if _, err := ValidateURL(envURL); err != nil {
 				return nil, fmt.Errorf("%s: %w", envKey, err)
 			}
 		}
@@ -131,12 +131,12 @@ func New(address, uuid string, tokens Tokens, insecure bool, wait time.Duration)
 	if err != nil {
 		return nil, err
 	}
-	return &Forge{address: address, uuid: uuid, tokens: tokens, conn: conn, wire: w, patient: patient, slow: slow}, nil
+	return &Factory{address: address, uuid: uuid, tokens: tokens, conn: conn, wire: w, patient: patient, slow: slow}, nil
 }
 
 // credential is what a call presents: the owner's bearer, and which of its runners is
 // calling.
-func (f *Forge) credential(ctx context.Context) (factory.Credential, error) {
+func (f *Factory) credential(ctx context.Context) (factory.Credential, error) {
 	token, err := f.tokens.Token(ctx)
 	if err != nil {
 		return factory.Credential{}, err
@@ -144,7 +144,7 @@ func (f *Forge) credential(ctx context.Context) (factory.Credential, error) {
 	return factory.Credential{UUID: f.uuid, Token: "Bearer " + token}, nil
 }
 
-func (f *Forge) Address() string { return f.address }
+func (f *Factory) Address() string { return f.address }
 
 // scheme names the wire a runner reaches Hanzo Factory over: ordinary HTTP/HTTPS or
 // native ZAP, with a ceiling on the wait and the operator's answer on certificates.
@@ -155,7 +155,7 @@ func (f *Forge) Address() string { return f.address }
 // and no longer able to serve it — a capability removed at a distance from
 // whatever asked for it next.
 const (
-	scheme                 = "forge"
+	scheme                 = "factory"
 	defaultPQTLSPath       = "/etc/hanzo/pq-zap-tls"
 	defaultPQTLSServerName = "hanzo-pq-zap.internal"
 )
@@ -194,7 +194,7 @@ func dial(address string, insecure bool, wait time.Duration) (*zip.Conn, *wire, 
 		return conn, w, err
 	}
 
-	u, err := ValidateForgeURL(address)
+	u, err := ValidateURL(address)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -408,7 +408,7 @@ const (
 // claim and the first report are also sent again when the answer was lost: a 502, which is also how zip reports a
 // connection that failed after the request was sent, or a 504. Any other answer or failure
 // is returned at once. dropped reports that an answer was lost on the way.
-func call[In, Out any](ctx context.Context, f *Forge, op string, in *In) (out *Out, dropped bool, err error) {
+func call[In, Out any](ctx context.Context, f *Factory, op string, in *In) (out *Out, dropped bool, err error) {
 	conn, wired := f.conn, f.wire
 	if op == claim || op == report {
 		conn, wired = f.patient, f.slow
@@ -436,7 +436,7 @@ func call[In, Out any](ctx context.Context, f *Forge, op string, in *In) (out *O
 	}
 }
 
-func (f *Forge) Register(ctx context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
+func (f *Factory) Register(ctx context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err
@@ -446,7 +446,7 @@ func (f *Forge) Register(ctx context.Context, in *factory.RegisterIn) (*factory.
 	return out, err
 }
 
-func (f *Forge) Declare(ctx context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
+func (f *Factory) Declare(ctx context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err
@@ -456,7 +456,7 @@ func (f *Forge) Declare(ctx context.Context, in *factory.DeclareIn) (*factory.De
 	return out, err
 }
 
-func (f *Forge) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
+func (f *Factory) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err
@@ -499,7 +499,7 @@ func (f *Forge) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut,
 	return &factory.TaskOut{Queue: out.Queue}, nil
 }
 
-func (f *Forge) State(ctx context.Context, in *factory.StateIn) (*factory.StateOut, error) {
+func (f *Factory) State(ctx context.Context, in *factory.StateIn) (*factory.StateOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err
@@ -508,7 +508,7 @@ func (f *Forge) State(ctx context.Context, in *factory.StateIn) (*factory.StateO
 	return take(zip.Call[factory.StateIn, factory.StateOut](ctx, f.conn, report, in))
 }
 
-func (f *Forge) Log(ctx context.Context, in *factory.LogIn) (*factory.LogOut, error) {
+func (f *Factory) Log(ctx context.Context, in *factory.LogIn) (*factory.LogOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err
