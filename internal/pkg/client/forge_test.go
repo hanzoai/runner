@@ -551,3 +551,58 @@ func TestACallTheEdgeCouldNotHandOverIsSentAgain(t *testing.T) {
 		assert.Equal(t, 2, n, path)
 	}
 }
+
+// A claim whose answer was lost is sent again: the edge gave up on it, or the connection
+// dropped once the request had arrived.
+func TestAClaimWithALostAnswerIsSentAgain(t *testing.T) {
+	up, err := url.Parse(forgeDouble(t))
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(up)
+	for name, lose := range map[string]func(http.ResponseWriter){
+		"502": func(w http.ResponseWriter) { http.Error(w, "bad gateway", http.StatusBadGateway) },
+		"504": func(w http.ResponseWriter) { http.Error(w, "gateway timeout", http.StatusGatewayTimeout) },
+		"connection lost": func(w http.ResponseWriter) {
+			c, _, err := w.(http.Hijacker).Hijack()
+			if assert.NoError(t, err) {
+				_ = c.Close()
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var asks atomic.Int32
+			edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if asks.Add(1) == 1 {
+					lose(w)
+					return
+				}
+				proxy.ServeHTTP(w, r)
+			}))
+			t.Cleanup(edge.Close)
+			f, err := New(edge.URL, "3c921fce", account("iam-token"), false, 5*time.Second)
+			require.NoError(t, err)
+			out, err := f.Task(t.Context(), &factory.TaskIn{})
+			require.NoError(t, err)
+			require.NotNil(t, out.Task)
+			assert.Equal(t, int64(17), out.Task.ID)
+			assert.GreaterOrEqual(t, asks.Load(), int32(2))
+		})
+	}
+}
+
+// Only the claim is repeated on a 504: a declare or a registration is returned at once.
+func TestOnlyTheClaimIsRepeatedAfterA504(t *testing.T) {
+	var asks atomic.Int32
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asks.Add(1)
+		http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+	}))
+	t.Cleanup(edge.Close)
+	f, err := New(edge.URL, "3c921fce", account("iam-token"), false, 5*time.Second)
+	require.NoError(t, err)
+
+	_, err = f.Declare(t.Context(), &factory.DeclareIn{Version: "1.2.3"})
+	require.Error(t, err)
+	_, err = f.Register(t.Context(), &factory.RegisterIn{Name: "r"})
+	require.Error(t, err)
+	assert.Equal(t, int32(2), asks.Load())
+}
