@@ -374,7 +374,11 @@ func isInternalHost(host string) bool {
 	return false
 }
 
-// tries is how many times a call Hanzo Factory never took is sent, step how much longer
+// claim asks for work. Factory answers a pod's runner that asks again with the task it
+// already holds, so the call may be repeated once sent.
+const claim = "post_runner_task"
+
+// tries is how many times a repeatable call is sent, step how much longer
 // each wait between is than the last, and longest the most one wait lasts: 2, 4, ... 20,
 // 20, ... s, about four minutes in all, which outlasts a Factory restart.
 const (
@@ -384,18 +388,25 @@ const (
 )
 
 // call sends op, and sends it again while Factory never took it: the request did not leave
-// this host (unsent), or the edge answered 503 for want of a Factory to hand it to. Any
-// other answer, and any failure after the request was sent, is returned at once.
+// this host (unsent), or the edge answered 503 for want of a Factory to hand it to. The
+// claim is also sent again when its answer was lost: a 502, which is also how zip reports a
+// connection that failed after the request was sent, or a 504. Any other answer or failure
+// is returned at once.
 func call[In, Out any](ctx context.Context, f *Forge, op string, in *In) (*Out, error) {
 	for try := 1; ; try++ {
 		out, err := take(zip.Call[In, Out](ctx, f.conn, op, in))
 		var fault *zip.HTTPError
-		away := errors.As(err, &fault) && fault.Status == fasthttp.StatusServiceUnavailable
-		if err == nil || try == tries || !away && !unsent(f.wire.last(op)) {
+		status := 0
+		if errors.As(err, &fault) {
+			status = fault.Status
+		}
+		away := status == fasthttp.StatusServiceUnavailable || unsent(f.wire.last(op))
+		lost := op == claim && (status == fasthttp.StatusBadGateway || status == fasthttp.StatusGatewayTimeout)
+		if err == nil || try == tries || !away && !lost {
 			return out, err
 		}
 		wait := min(time.Duration(try)*step, longest)
-		log.WithError(err).Warnf("%s: Hanzo Factory was not reached (try %d of %d); again in %s", op, try, tries, wait)
+		log.WithError(err).Warnf("%s: no answer from Hanzo Factory (try %d of %d); again in %s", op, try, tries, wait)
 		select {
 		case <-ctx.Done():
 			return nil, err
@@ -428,7 +439,7 @@ func (f *Forge) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut,
 		return nil, err
 	}
 	in.Credential = cred
-	return call[factory.TaskIn, factory.TaskOut](ctx, f, "post_runner_task", in)
+	return call[factory.TaskIn, factory.TaskOut](ctx, f, claim, in)
 }
 
 func (f *Forge) State(ctx context.Context, in *factory.StateIn) (*factory.StateOut, error) {

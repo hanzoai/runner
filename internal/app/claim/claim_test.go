@@ -7,16 +7,55 @@ package claim
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/hanzoai/runner/internal/pkg/client"
 	"github.com/hanzoai/runner/internal/pkg/client/mocks"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	factory "hanzo.ai/git/modules/actions/runner"
+	"zap-proto.io/fiber/v3/middleware/adaptor"
+	"zap-proto.io/zip"
 )
+
+type token string
+
+func (t token) Token(context.Context) (string, error) { return string(t), nil }
+
+func TestClaimRepeatsAfter504(t *testing.T) {
+	app := zip.New(zip.Config{DisableStartupMessage: true})
+	app.Post("/v1/runner/task", func(context.Context, *factory.TaskIn) (*factory.TaskOut, error) {
+		return &factory.TaskOut{Task: &factory.Task{ID: 42}}, nil
+	})
+	require.NoError(t, app.Build())
+	factoryOps := adaptor.FiberApp(app.Fiber())
+	var asks atomic.Int32
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if asks.Add(1) == 1 {
+			http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+			return
+		}
+		factoryOps.ServeHTTP(w, r)
+	}))
+	t.Cleanup(edge.Close)
+	cli, err := client.New(edge.URL, "handle", token("iam-token"), false, 5*time.Second)
+	require.NoError(t, err)
+
+	runs := 0
+	require.NoError(t, Run(t.Context(), cli, func(_ context.Context, got *factory.Task) error {
+		runs++
+		require.Equal(t, int64(42), got.ID)
+		return nil
+	}, time.Minute))
+	require.Equal(t, 1, runs)
+	require.Equal(t, int32(2), asks.Load())
+}
 
 func TestRunOnce(t *testing.T) {
 	task := &factory.Task{ID: 42}
