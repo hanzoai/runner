@@ -44,7 +44,10 @@ func TestPreEnrollmentOnlyTransientIAMCanRetry(t *testing.T) {
 	}{
 		{"timeout", fmt.Errorf("discover: %w", context.DeadlineExceeded), 9, false, 503},
 		{"dial", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, 9, false, 503},
-		{"refusal", errors.New("403 Forbidden"), 9, false, 502},
+		{"replica that predates the credential", fmt.Errorf("sign in: %w", &client.Refusal{Code: 400, Status: "400 Bad Request"}), 9, false, 503},
+		{"gateway", fmt.Errorf("discover: %w", &client.Refusal{Code: 504, Status: "504 Gateway Timeout"}), 9, false, 503},
+		{"refusal", &client.Refusal{Code: 403, Status: "403 Forbidden"}, 9, false, 502},
+		{"host refusal", &client.Refusal{Code: 400, Status: "400 Bad Request"}, 0, false, 502},
 		{"invalid", errors.New("wrong issuer"), 9, false, 502},
 		{"timeout text", errors.New("context deadline exceeded"), 9, false, 502},
 		{"host", context.DeadlineExceeded, 0, false, 502},

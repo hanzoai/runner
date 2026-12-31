@@ -64,6 +64,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hanzoai/runner/internal/pkg/client"
 	"github.com/hanzoai/runner/internal/pkg/custody"
 	factory "hanzo.ai/git/modules/actions/runner"
 
@@ -504,9 +505,20 @@ func (b *Broker) authorize(ctx context.Context, presented string) (factory.Crede
 	return factory.Credential{UUID: uuid, Token: "Bearer " + token}, nil
 }
 
-// retryTokenTransport is only for IAM before enrollment. Once a request may
-// have reached Factory, a timeout is ambiguous and must never signal a retry.
-func retryTokenTransport(err error) bool {
+// retryToken reports whether IAM may still grant the token it did not: it was not reached in
+// time, its gateway failed, or a replica answered 400. While IAM's replicas are replaced one at
+// a time, one that predates a credential refuses it and the next grants it. It is only for IAM
+// before enrollment: once a request may have reached Factory, a timeout is ambiguous and must
+// never signal a retry.
+func retryToken(err error) bool {
+	var refused *client.Refusal
+	if errors.As(err, &refused) {
+		switch refused.Code {
+		case 400, 502, 503, 504:
+			return true
+		}
+		return false
+	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
 		return true
@@ -528,7 +540,7 @@ func (b *Broker) register(ctx context.Context, in *factory.RegisterIn) (*factory
 	if err != nil {
 		// The job-bound runner already backs off on 503. Here it is safe:
 		// we hold the one-registration lock and have not forwarded anything.
-		if !b.host() && ctx.Err() == nil && retryTokenTransport(err) {
+		if !b.host() && ctx.Err() == nil && retryToken(err) {
 			return nil, zip.Errorf(503, "IAM unavailable before runner registration")
 		}
 		slog.Error("broker: iam token failed", "op", "register", "err", err)

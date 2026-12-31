@@ -197,6 +197,14 @@ func (a *Account) endpoint(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("discover %s: %w", a.issuer, lastErr)
 }
 
+// Refusal is an answer of the issuer's other than 200.
+type Refusal struct {
+	Code   int
+	Status string
+}
+
+func (r *Refusal) Error() string { return r.Status }
+
 func (a *Account) do(req *http.Request, into any) error {
 	resp, err := a.http.Do(req)
 	if err != nil {
@@ -205,7 +213,7 @@ func (a *Account) do(req *http.Request, into any) error {
 	defer resp.Body.Close()
 	// A refusal is definitive even if reading its error body would time out.
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s", resp.Status)
+		return &Refusal{Code: resp.StatusCode, Status: resp.Status}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
