@@ -133,9 +133,9 @@ func httpStatusOf(err error) int {
 	return 0
 }
 
-// mockForge records every typed ZAP call that reached it, asserts every request arrived as binary
+// mockFactory records every typed ZAP call that reached it, asserts every request arrived as binary
 // application/zap (zero JSON), and answers like the runner protocol.
-type mockForge struct {
+type mockFactory struct {
 	URL         string
 	mu          sync.Mutex
 	calls       []recordedCall
@@ -155,9 +155,9 @@ type recordedCall struct {
 	contentType string
 }
 
-func newMockForge(t *testing.T) *mockForge {
+func newMockFactory(t *testing.T) *mockFactory {
 	t.Helper()
-	f := &mockForge{}
+	f := &mockFactory{}
 	app := zip.New(zip.Config{DisableStartupMessage: true})
 	app.Use(zip.Handler(func(c *zip.Ctx) error {
 		if !strings.HasPrefix(c.Path(), zip.CallPath) || c.Header("Content-Type") != zip.CallContentType {
@@ -247,7 +247,7 @@ func newMockForge(t *testing.T) *mockForge {
 	return f
 }
 
-func (f *mockForge) seen() []recordedCall {
+func (f *mockFactory) seen() []recordedCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]recordedCall(nil), f.calls...)
@@ -266,12 +266,12 @@ func ours(t *testing.T) string {
 // state is a host broker's file for its runner's handle, in a directory of the test's own.
 func state(t *testing.T) string { return filepath.Join(ours(t), "runner") }
 
-// END-TO-END: real client.Forge -> broker -> mock Factory zip.App for ALL 5 ops
+// END-TO-END: real client.Factory -> broker -> mock Factory zip.App for ALL 5 ops
 // (Register, Declare, Task, State, Log), over both http:// (ZAP op-plane) and zap:// native wire.
-func TestEndToEndForgeClientThroughBrokerAllFiveOps(t *testing.T) {
+func TestEndToEndFactoryClientThroughBrokerAllFiveOps(t *testing.T) {
 	for _, scheme := range []string{"http", "zap", "zap+unix", "unix"} {
 		t.Run("broker_scheme="+scheme, func(t *testing.T) {
-			f := newMockForge(t)
+			f := newMockFactory(t)
 			b, err := NewHost(f.URL, token("iam-owner-secret"), "hanzoai", "evo-host", []string{"hanzo-gpu", "linux"}, state(t))
 			require.NoError(t, err)
 			brokerURL := serveBroker(t, b, scheme)
@@ -279,7 +279,7 @@ func TestEndToEndForgeClientThroughBrokerAllFiveOps(t *testing.T) {
 
 			ctx := context.Background()
 
-			// 1. Register via client.Forge with Brokered placeholder token; attempt to spoof
+			// 1. Register via client.Factory with Brokered placeholder token; attempt to spoof
 			// name/owner/ephemeral/labels — broker must overwrite all of them and strip UUID.
 			regCli, err := client.New("https://git.hanzo.ai", "spoofed-uuid", client.Brokered{}, false, 5*time.Second)
 			require.NoError(t, err)
@@ -377,7 +377,7 @@ func TestEndToEndForgeClientThroughBrokerAllFiveOps(t *testing.T) {
 // ZERO JSON ON THE BROKER DOOR: REST /v1/runner/* JSON calls and application/json payloads on the
 // op-call plane are refused outright.
 func TestBrokerRejectsJSONAndNonRunnerPaths(t *testing.T) {
-	f := newMockForge(t)
+	f := newMockFactory(t)
 	b, err := New(f.URL, token("iam-access"), 1)
 	require.NoError(t, err)
 	brokerURL := serveBroker(t, b, "http")
@@ -564,7 +564,7 @@ func stageMLDSA65Bundle(t *testing.T, ipSAN string) string {
 // THE BROKER PUTS ITS OWN CREDENTIAL ON EVERY CALL, and registers once, as an ephemeral runner
 // for the pod's job, whatever the caller asked for.
 func TestTheBrokerPresentsItsOwnTokenAndRegistersOnceForItsJob(t *testing.T) {
-	f := newMockForge(t)
+	f := newMockFactory(t)
 	b, err := New(f.URL, token("iam-access"), 4242)
 	require.NoError(t, err)
 	conn := dialZAP(t, serveBroker(t, b, "http"))
@@ -615,7 +615,7 @@ func TestTheBrokerPresentsItsOwnTokenAndRegistersOnceForItsJob(t *testing.T) {
 
 // Only the five runner protocol ops pass over binary ZAP.
 func TestTheBrokerForwardsTheRunnerProtocolAndNothingElse(t *testing.T) {
-	f := newMockForge(t)
+	f := newMockFactory(t)
 	b, err := New(f.URL, token("iam-access"), 1)
 	require.NoError(t, err)
 	conn := dialZAP(t, serveBroker(t, b, "http"))
@@ -640,7 +640,7 @@ func TestTheBrokerForwardsTheRunnerProtocolAndNothingElse(t *testing.T) {
 
 // A registration Hanzo Factory refuses does not spend the pod's one: it may try again.
 func TestARefusedRegistrationIsNotSpent(t *testing.T) {
-	f := newMockForge(t)
+	f := newMockFactory(t)
 	b, err := New(f.URL, token("iam-access"), 1)
 	require.NoError(t, err)
 	conn := dialZAP(t, serveBroker(t, b, "http"))
@@ -661,7 +661,7 @@ func TestARefusedRegistrationIsNotSpent(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestTheBrokerNeedsAForgeAJobAndACredential(t *testing.T) {
+func TestTheBrokerNeedsAFactoryAJobAndACredential(t *testing.T) {
 	_, err := New("not a url", token("t"), 1)
 	require.Error(t, err)
 	_, err = New("https://git.example", token("t"), 0)
@@ -681,7 +681,7 @@ func TestTheBrokerNeedsAForgeAJobAndACredential(t *testing.T) {
 // A HOST'S BROKER registers the host's runner as it is, for the owner it names and with the labels it was
 // started with, and passes that runner's own handle on every other call.
 func TestAHostBrokerRegistersTheHostsRunnerAndNothingElse(t *testing.T) {
-	f := newMockForge(t)
+	f := newMockFactory(t)
 	b, err := NewHost(f.URL, token("iam-access"), "acme", "host", []string{"ubuntu-latest"}, state(t))
 	require.NoError(t, err)
 	conn := dialZAP(t, serveBroker(t, b, "http"))
@@ -717,7 +717,7 @@ func TestAHostBrokerRegistersTheHostsRunnerAndNothingElse(t *testing.T) {
 // A STEP ON A HOST reaches the broker as the runner does, and gets no more than the runner has: it cannot register a
 // second runner, name any handle but the host's, or relabel the host's to reach the rest of the queue.
 func TestAStepOnAHostCannotMakeARunnerOfItsOwn(t *testing.T) {
-	f := newMockForge(t)
+	f := newMockFactory(t)
 	b, err := NewHost(f.URL, token("iam-access"), "acme", "host", []string{"ubuntu-latest"}, state(t))
 	require.NoError(t, err)
 	conn := dialZAP(t, serveBroker(t, b, "http"))
@@ -763,7 +763,7 @@ func TestAStepOnAHostCannotMakeARunnerOfItsOwn(t *testing.T) {
 // registration reaches Factory, and a handle Factory would accept is not adopted: only the registration it forwards
 // pins one.
 func TestAHostBrokerWithNoHandleForwardsOnlyItsRegistration(t *testing.T) {
-	f := newMockForge(t)
+	f := newMockFactory(t)
 	kept := state(t)
 	b, err := NewHost(f.URL, token("iam-access"), "acme", "host", []string{"ubuntu-latest"}, kept)
 	require.NoError(t, err)
@@ -821,9 +821,9 @@ func TestAHostStepRegistersNoSecondRunnerAndPollsAsNone(t *testing.T) {
 		mu.Unlock()
 		return &factory.TaskOut{}, nil
 	})
-	forgeURL := startApp(t, app, "http")
+	factoryURL := startApp(t, app, "http")
 
-	b, err := NewHost(forgeURL, token("t"), "hanzoai", "host", []string{"ubuntu-latest"}, state(t))
+	b, err := NewHost(factoryURL, token("t"), "hanzoai", "host", []string{"ubuntu-latest"}, state(t))
 	require.NoError(t, err)
 	conn := dialZAP(t, serveBroker(t, b, "http"))
 	ctx := context.Background()
@@ -841,9 +841,9 @@ func TestAHostStepRegistersNoSecondRunnerAndPollsAsNone(t *testing.T) {
 	assert.Equal(t, []string{"register uuid="}, seen, "Hanzo Factory heard of one runner, the host's")
 }
 
-// namedForge answers like Factory's register: a name a runner of the owner already has is handed to no one
+// namedFactory answers like Factory's register: a name a runner of the owner already has is handed to no one
 // that does not present that runner's handle, and a handle it does not know is no one's.
-type namedForge struct {
+type namedFactory struct {
 	URL     string
 	mu      sync.Mutex
 	runners map[string]*hosted // by name
@@ -855,9 +855,9 @@ type hosted struct {
 	labels []string
 }
 
-func newNamedForge(t *testing.T) *namedForge {
+func newNamedFactory(t *testing.T) *namedFactory {
 	t.Helper()
-	f := &namedForge{runners: map[string]*hosted{}}
+	f := &namedFactory{runners: map[string]*hosted{}}
 	app := zip.New(zip.Config{DisableStartupMessage: true})
 	app.Post("/v1/runner/register", func(_ context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
 		f.mu.Lock()
@@ -890,7 +890,7 @@ func newNamedForge(t *testing.T) *namedForge {
 }
 
 // names are the runners Hanzo Factory holds, sorted.
-func (f *namedForge) names() []string {
+func (f *namedFactory) names() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []string
@@ -901,13 +901,13 @@ func (f *namedForge) names() []string {
 	return out
 }
 
-func (f *namedForge) labelsOf(name string) []string {
+func (f *namedFactory) labelsOf(name string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.runners[name].labels...)
 }
 
-func (f *namedForge) callCount() int {
+func (f *namedFactory) callCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls
@@ -932,7 +932,7 @@ func registered(t *testing.T, conn *zip.Conn, name string) string {
 // on the first asks its restarted broker to register the other's name, before the daemon's first call. It is refused
 // here and nothing reaches Hanzo Factory: the other host's labels stay as they were, and its handle is not this host's.
 func TestAHostBrokerThatRestartedRegistersNoRunnerByName(t *testing.T) {
-	f := newNamedForge(t)
+	f := newNamedFactory(t)
 	kept := state(t)
 	_, c2 := mustHost(t, f.URL, "runner-2", state(t))
 	second := registered(t, c2, "runner-2")
@@ -965,7 +965,7 @@ func TestAHostBrokerThatRestartedRegistersNoRunnerByName(t *testing.T) {
 // adopted, whoever names it, the host's own handle included: the host's runner is made again, after Factory has
 // deleted the old one.
 func TestAHostBrokerWithNoFileAdoptsNoRunner(t *testing.T) {
-	f := newNamedForge(t)
+	f := newNamedFactory(t)
 	_, c2 := mustHost(t, f.URL, "runner-2", state(t))
 	second := registered(t, c2, "runner-2")
 	kept := state(t)
@@ -1006,7 +1006,7 @@ func TestAHostBrokerWithNoFileAdoptsNoRunner(t *testing.T) {
 // call asks for a runner of a name of its own and is given the host's name instead: Hanzo Factory refuses it while the host's
 // runner exists, and no handle is adopted for it.
 func TestAHostBrokerWithNoFileRegistersOnlyTheHostsName(t *testing.T) {
-	f := newNamedForge(t)
+	f := newNamedFactory(t)
 	kept := state(t)
 	_, c1 := mustHost(t, f.URL, "runner-1", kept)
 	_ = registered(t, c1, "runner-1")
@@ -1018,7 +1018,7 @@ func TestAHostBrokerWithNoFileRegistersOnlyTheHostsName(t *testing.T) {
 	assert.NotContains(t, f.names(), "step-made")
 
 	// no runner of the host's name yet: the registration is the host's, under the host's name, whatever it asked for
-	fresh := newNamedForge(t)
+	fresh := newNamedFactory(t)
 	empty := state(t)
 	_, freshConn := mustHost(t, fresh.URL, "runner-1", empty)
 	made := registered(t, freshConn, "step-made")
@@ -1029,7 +1029,7 @@ func TestAHostBrokerWithNoFileRegistersOnlyTheHostsName(t *testing.T) {
 // A STATE FILE AND ITS DIRECTORY ARE THE BROKER'S ALONE: owned by its user, plain, and written by no one else. A step runs
 // as the runner's user, so a file or directory it can write is a handle it can change.
 func TestAHostBrokerTrustsOnlyAStateThatIsItsOwn(t *testing.T) {
-	f := newNamedForge(t)
+	f := newNamedFactory(t)
 	start := func(kept string) error {
 		b, err := NewHost(f.URL, token("t"), "acme", "host", []string{"linux"}, kept)
 		if b != nil {
@@ -1067,7 +1067,7 @@ func TestAHostBrokerTrustsOnlyAStateThatIsItsOwn(t *testing.T) {
 // A LINK WHERE THE TEMPORARY FILE GOES is not written through. The handle is kept by writing a new file beside the state
 // file and renaming it, and whatever lay at that name, a link to a file of another's included, is removed, not followed.
 func TestAHostBrokerKeepsItsHandleThroughNoLink(t *testing.T) {
-	f := newNamedForge(t)
+	f := newNamedFactory(t)
 	dir := ours(t)
 	victim := filepath.Join(t.TempDir(), "victim")
 	require.NoError(t, os.WriteFile(victim, []byte("secret"), 0o600))

@@ -47,20 +47,20 @@ func TestOpNames(t *testing.T) {
 	}
 }
 
-// forgeDouble serves the five ops the way Hanzo Factory does — typed, on the zip
+// factoryDouble serves the five ops the way Hanzo Factory does — typed, on the zip
 // app's op plane — so the exchange under test is a real encode, a real socket
 // and a real decode rather than a stand-in for one.
-func forgeDouble(t *testing.T) string {
+func factoryDouble(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	addr := l.Addr().String()
 	require.NoError(t, l.Close())
-	return forgeDoubleAt(t, addr)
+	return factoryDoubleAt(t, addr)
 }
 
-// forgeDoubleAt is forgeDouble serving at addr.
-func forgeDoubleAt(t *testing.T, addr string) string {
+// factoryDoubleAt is factoryDouble serving at addr.
+func factoryDoubleAt(t *testing.T, addr string) string {
 	t.Helper()
 
 	app := zip.New(zip.Config{})
@@ -145,8 +145,8 @@ type account string
 
 func (a account) Token(context.Context) (string, error) { return string(a), nil }
 
-func TestForge(t *testing.T) {
-	address := forgeDouble(t)
+func TestFactory(t *testing.T) {
+	address := factoryDouble(t)
 	ctx := context.Background()
 
 	// Registering presents the owner's bearer and no runner handle yet:
@@ -281,7 +281,7 @@ func TestADeclareThatNeverLeftIsSentAgain(t *testing.T) {
 		done <- result{out, err}
 	}()
 	time.Sleep(300 * time.Millisecond)
-	forgeDoubleAt(t, addr)
+	factoryDoubleAt(t, addr)
 	got := <-done
 	require.NoError(t, got.err)
 	assert.Equal(t, "3c921fce", got.out.Runner.UUID)
@@ -292,7 +292,7 @@ func TestADeclareThatNeverLeftIsSentAgain(t *testing.T) {
 // sent again: Hanzo Factory may have acted on it.
 func TestADeclareThatWasSentIsNotSentAgain(t *testing.T) {
 	t.Run("an answer", func(t *testing.T) {
-		f, err := New(forgeDouble(t), "3c921fce", account("stale"), false, 5*time.Second)
+		f, err := New(factoryDouble(t), "3c921fce", account("stale"), false, 5*time.Second)
 		require.NoError(t, err)
 		start := time.Now()
 		_, err = f.Declare(context.Background(), &factory.DeclareIn{Version: "1.2.3"})
@@ -348,7 +348,7 @@ func TestUnsentIsTheErrorsType(t *testing.T) {
 	}
 }
 
-func forgeDoubleUnix(t *testing.T, sockPath string) {
+func factoryDoubleUnix(t *testing.T, sockPath string) {
 	t.Helper()
 	app := zip.New(zip.Config{DisableStartupMessage: true})
 	app.Post("/v1/runner/register", func(_ context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
@@ -393,14 +393,14 @@ func forgeDoubleUnix(t *testing.T, sockPath string) {
 	})
 }
 
-func TestForgeViaZapUnixSocket(t *testing.T) {
+func TestFactoryViaZapUnixSocket(t *testing.T) {
 	for _, prefix := range []string{"zap+unix://", "unix://"} {
 		t.Run(prefix, func(t *testing.T) {
 			sockDir, err := os.MkdirTemp("/tmp", "gr-uds-*")
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 			sockPath := filepath.Join(sockDir, "broker.sock")
-			forgeDoubleUnix(t, sockPath)
+			factoryDoubleUnix(t, sockPath)
 
 			t.Setenv("HANZO_RUNNER_BROKER", prefix+sockPath)
 			ctx := context.Background()
@@ -437,7 +437,7 @@ func TestForgeViaZapUnixSocket(t *testing.T) {
 	}
 }
 
-func TestForgeViaZapUnixDeclareRetriesMissingSocket(t *testing.T) {
+func TestFactoryViaZapUnixDeclareRetriesMissingSocket(t *testing.T) {
 	sockDir, err := os.MkdirTemp("/tmp", "gr-uds-retry-*")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
@@ -458,7 +458,7 @@ func TestForgeViaZapUnixDeclareRetriesMissingSocket(t *testing.T) {
 		done <- result{out, err}
 	}()
 	time.Sleep(300 * time.Millisecond)
-	forgeDoubleUnix(t, sockPath)
+	factoryDoubleUnix(t, sockPath)
 
 	got := <-done
 	require.NoError(t, got.err)
@@ -509,7 +509,7 @@ func TestNewRejectsNonLoopbackPlaintextAndInvalidUnixBroker(t *testing.T) {
 // While no Factory is behind the edge it answers 503 to every call; the runner sends each
 // again and none of them ends it.
 func TestACallTheEdgeCouldNotHandOverIsSentAgain(t *testing.T) {
-	up, err := url.Parse(forgeDouble(t))
+	up, err := url.Parse(factoryDouble(t))
 	require.NoError(t, err)
 	proxy := httputil.NewSingleHostReverseProxy(up)
 	var mu sync.Mutex

@@ -65,7 +65,7 @@ func TestPreEnrollmentOnlyTransientIAMCanRetry(t *testing.T) {
 }
 
 // Run both hops over private Unix sockets. The first IAM deadline has
-// to traverse the binary protocol and reach Forge's existing bounded retry.
+// to traverse the binary protocol and reach Factory's existing bounded retry.
 func TestPreEnrollmentTimeoutRegistersOnce(t *testing.T) {
 	var calls atomic.Int32
 	app := zip.New(zip.Config{DisableStartupMessage: true})
@@ -91,7 +91,7 @@ func TestPreEnrollmentTimeoutRegistersOnce(t *testing.T) {
 	require.EqualValues(t, 1, calls.Load())
 }
 
-func registrationClient(t *testing.T, b *Broker) *client.Forge {
+func registrationClient(t *testing.T, b *Broker) *client.Factory {
 	t.Helper()
 	b.app = b.buildApp()
 	t.Setenv("HANZO_RUNNER_BROKER", serveBroker(t, b, "zap+unix"))
