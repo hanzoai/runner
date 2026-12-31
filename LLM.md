@@ -17,8 +17,15 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
   - Build steps mount `scripts/gitconfig` read-only. Git reads the existing
     build secret on demand for the two Hanzo origins without logging it or
     persisting it in a URL or image layer.
-  - Credential custody stays isolated in `runner broker` over
-    `zap+unix:///run/hanzo-broker/broker.sock` (`HANZO_RUNNER_BROKER`).
+  - **Direct Native Hanzo IAM Auth (1.0.7+, zero broker sidecar)**: CI runner
+    pods run as a single container (`automountServiceAccountToken=false`, zero
+    K8s Secrets). `AccountFromEnv()` loads the job-scoped org runner assertion
+    from `HANZO_IAM_ASSERTION`, immediately calls `os.Unsetenv("HANZO_IAM_ASSERTION")`
+    so child workflow steps never inherit it, and exchanges it with
+    `HANZO_IAM_ISSUER` (RFC 7523 `jwt-bearer`) for short-lived 10m
+    `scope=runner` access tokens across the full job lifetime. Legacy
+    `HANZO_RUNNER_BROKER` (`zap+unix:///run/hanzo-broker/broker.sock`) remains
+    supported solely as a rolling-upgrade fallback.
   - Native pure-Go OCI Distribution v2 image/index packer & pusher
     (`runner oci-push`, `internal/pkg/ocipush`) authenticates via
     `WWW-Authenticate: Bearer` over Pure-PQ TLS 1.3 (`MLKEM1024` +
@@ -52,10 +59,10 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
     `PNPM_STORE_PATH=/cache/pnpm`).
 - **Workloads, One Image (`/bin/hanzo-runner-init` under `tini`)**:
   1. **CI (`hanzo-ci`)**: Auto-detects `RUNNER_INSTANCE_URL` / `RUNNER_URL` /
-     `HANZO_RUNNER_BROKER` / `RUNNER_LABELS` / `RUNNER_REGISTRATION_TOKEN`,
+     `HANZO_IAM_ISSUER` + `HANZO_IAM_ASSERTION` (direct Native Hanzo IAM, zero
+     sidecar) or legacy `HANZO_RUNNER_BROKER` / `RUNNER_REGISTRATION_TOKEN`,
      normalizes labels to `:host` native `hanzo-vm` execution, registers in
-     `/data`, and runs `runner daemon`. Also dispatches `runner broker` directly
-     for the pod's broker sidecar.
+     `/data`, and runs `runner daemon`.
   2. **OCI Builds, CD & GitOps (`hanzo-build` / `hanzo-cd`)**: Runs
      `runner oci-push`, `kubectl`, `skopeo`, `git`, `openssh`, `jq`, and `zstd`
      over Pure-PQ `https://oci.zt`.
