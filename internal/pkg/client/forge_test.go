@@ -546,7 +546,7 @@ func TestACallTheEdgeCouldNotHandOverIsSentAgain(t *testing.T) {
 		assert.NoError(t, err)
 	})
 	wg.Wait()
-	assert.Len(t, seen, 3)
+	assert.Len(t, seen, 4) // the claim is followed by the task's first report
 	for path, n := range seen {
 		assert.Equal(t, 2, n, path)
 	}

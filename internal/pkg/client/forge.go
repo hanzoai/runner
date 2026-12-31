@@ -374,9 +374,13 @@ func isInternalHost(host string) bool {
 	return false
 }
 
-// claim asks for work. Factory answers a pod's runner that asks again with the task it
-// already holds, so the call may be repeated once sent.
-const claim = "post_runner_task"
+// claim asks for work and report says how a task stands. Both may be repeated once sent:
+// Factory answers a pod's runner that asks again with the task it already holds, and a
+// settled report stays as it is.
+const (
+	claim  = "post_runner_task"
+	report = "post_runner_state"
+)
 
 // tries is how many times a repeatable call is sent, step how much longer
 // each wait between is than the last, and longest the most one wait lasts: 2, 4, ... 20,
@@ -389,7 +393,7 @@ const (
 
 // call sends op, and sends it again while Factory never took it: the request did not leave
 // this host (unsent), or the edge answered 503 for want of a Factory to hand it to. The
-// claim is also sent again when its answer was lost: a 502, which is also how zip reports a
+// claim and the first report are also sent again when the answer was lost: a 502, which is also how zip reports a
 // connection that failed after the request was sent, or a 504. Any other answer or failure
 // is returned at once.
 func call[In, Out any](ctx context.Context, f *Forge, op string, in *In) (*Out, error) {
@@ -401,7 +405,7 @@ func call[In, Out any](ctx context.Context, f *Forge, op string, in *In) (*Out, 
 			status = fault.Status
 		}
 		away := status == fasthttp.StatusServiceUnavailable || unsent(f.wire.last(op))
-		lost := op == claim && (status == fasthttp.StatusBadGateway || status == fasthttp.StatusGatewayTimeout)
+		lost := (op == claim || op == report) && (status == fasthttp.StatusBadGateway || status == fasthttp.StatusGatewayTimeout)
 		if err == nil || try == tries || !away && !lost {
 			return out, err
 		}
@@ -439,7 +443,20 @@ func (f *Forge) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut,
 		return nil, err
 	}
 	in.Credential = cred
-	return call[factory.TaskIn, factory.TaskOut](ctx, f, claim, in)
+	out, err := call[factory.TaskIn, factory.TaskOut](ctx, f, claim, in)
+	if err != nil || out == nil || out.Task == nil {
+		return out, err
+	}
+	// Factory hands a task out again until a report of it arrives, so the task is given to
+	// the caller, and anything of it runs, only once Factory has taken the first one.
+	if cred, err = f.credential(ctx); err != nil {
+		return nil, err
+	}
+	first := &factory.StateIn{Credential: cred, State: factory.State{ID: out.Task.ID}}
+	if _, err := call[factory.StateIn, factory.StateOut](ctx, f, report, first); err != nil {
+		return nil, fmt.Errorf("first report of task %d: %w", out.Task.ID, err)
+	}
+	return out, nil
 }
 
 func (f *Forge) State(ctx context.Context, in *factory.StateIn) (*factory.StateOut, error) {
@@ -448,7 +465,7 @@ func (f *Forge) State(ctx context.Context, in *factory.StateIn) (*factory.StateO
 		return nil, err
 	}
 	in.Credential = cred
-	return take(zip.Call[factory.StateIn, factory.StateOut](ctx, f.conn, "post_runner_state", in))
+	return take(zip.Call[factory.StateIn, factory.StateOut](ctx, f.conn, report, in))
 }
 
 func (f *Forge) Log(ctx context.Context, in *factory.LogIn) (*factory.LogOut, error) {

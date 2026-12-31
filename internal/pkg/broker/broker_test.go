@@ -353,7 +353,7 @@ func TestEndToEndForgeClientThroughBrokerAllFiveOps(t *testing.T) {
 			// 4. Verify zero JSON ever crossed the wire and every upstream call carried the broker's IAM token.
 			assert.Zero(t, f.nonZAPCount.Load(), "zero non-ZAP requests allowed on Factory wire")
 			seen := f.seen()
-			require.Len(t, seen, 5)
+			require.Len(t, seen, 6)
 			assert.Equal(t, "register", seen[0].op)
 			assert.Equal(t, "Bearer iam-owner-secret", seen[0].auth)
 			assert.Empty(t, seen[0].uuid, "register must strip any caller UUID")
@@ -363,7 +363,7 @@ func TestEndToEndForgeClientThroughBrokerAllFiveOps(t *testing.T) {
 			assert.False(t, seen[0].registerIn.Ephemeral)
 			assert.Zero(t, seen[0].registerIn.Job)
 
-			for i, op := range []string{"declare", "task", "state", "log"} {
+			for i, op := range []string{"declare", "task", "state", "state", "log"} {
 				c := seen[i+1]
 				assert.Equal(t, op, c.op)
 				assert.Equal(t, "Bearer iam-owner-secret", c.auth)
