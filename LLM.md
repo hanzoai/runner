@@ -43,6 +43,7 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
     `rustc --print target-libdir --target "$target"` for libstd before
     attempting to install a target. The runner does not require rustup.
   - The pinned image provides CMake, Perl and libclang for Rust native dependencies.
+  - `LD_LIBRARY_PATH=/lib/cxx` holds the C++ runtime alone, for programs a job downloads (Node).
     CMake inherits Cargo's job limit unless the job supplies a tighter limit.
   - Node tests use the locked `mke2fs` and its config, `systemctl`, `nft` and
     `unshare` clients. Both image paths check them offline as the job user.

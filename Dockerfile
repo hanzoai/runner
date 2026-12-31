@@ -132,6 +132,7 @@ ENV PATH=/home/sandbox/.local/bin:/usr/local/go/bin:/usr/local/bin:/bin \
     CARGO_BUILD_JOBS=2 \
     CMAKE_BUILD_PARALLEL_LEVEL=2 \
     LIBCLANG_PATH=/lib \
+    LD_LIBRARY_PATH=/lib/cxx \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     TZ=UTC \
@@ -158,6 +159,7 @@ RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/tes
     --mount=type=bind,source=scripts/test-vm-tools.sh,target=/tmp/test-vm-tools.sh \
     --mount=type=bind,source=scripts/test-postgres.sh,target=/tmp/test-postgres.sh \
     --mount=type=bind,source=scripts/test-desktop.sh,target=/tmp/test-desktop.sh \
+    --mount=type=bind,source=scripts/test-cxx.sh,target=/tmp/test-cxx.sh \
     set -eu; \
     case "$TARGETARCH" in \
       amd64) host=x86_64-unknown-linux-gnu ;; \
@@ -168,6 +170,7 @@ RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/tes
     sh /tmp/test-vm-tools.sh; \
     sh /tmp/test-postgres.sh; \
     sh /tmp/test-desktop.sh; \
+    sh /tmp/test-cxx.sh; \
     sh /tmp/test-rust.sh 1.100.1 "$host" x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin
 
 ENTRYPOINT ["/bin/tini", "--", "/bin/hanzo-runner-init"]

@@ -18,6 +18,7 @@
     "CARGO_BUILD_JOBS=2",
     "CMAKE_BUILD_PARALLEL_LEVEL=2",
     "LIBCLANG_PATH=/lib",
+    "LD_LIBRARY_PATH=/lib/cxx",
     "LANG=C.UTF-8",
     "LC_ALL=C.UTF-8",
     "TZ=UTC",

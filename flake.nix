@@ -218,12 +218,22 @@ EOF
             PKG_CONFIG_PATH="$out/lib/pkgconfig" bash ${./scripts/test-desktop.sh}
           '';
 
+          # Programs a job downloads, Node among them, name the C++ runtime and
+          # carry no path to it. Only its two libraries are on the search path.
+          cxx = runCommand "hanzo-runner-cxx" { } ''
+            mkdir -p "$out/lib/cxx"
+            for name in libstdc++.so.6 libgcc_s.so.1; do
+              ln -s "$(readlink -e "${lib.getLib pkgs.stdenv.cc.cc}/lib/$name")" "$out/lib/cxx/$name"
+            done
+          '';
+
           runnerEnv = buildEnv {
             name = "hanzo-os-runner-env-${version}";
             paths = runnerPackages ++ [
               vmTools
               postgresTest
               desktop
+              cxx
               hanzoRunnerInit
               passwd
               group
@@ -243,6 +253,7 @@ EOF
               test -r "$out/lib/libclang.so"
               sh ${./scripts/test-vm-tools.sh} "$out"
               PATH="$out/bin:$PATH" sh ${./scripts/test-postgres.sh} "$out"
+              LD_LIBRARY_PATH="$out/lib/cxx" PATH="$out/bin:$PATH" sh ${./scripts/test-cxx.sh}
               PATH="$out/bin:$PATH" sh ${./scripts/test-rust.sh} ${rust.version} ${lib.concatStringsSep " " rust.targets}
             '';
           };
@@ -278,6 +289,7 @@ EOF
                 "CARGO_BUILD_JOBS=2"
                 "CMAKE_BUILD_PARALLEL_LEVEL=2"
                 "LIBCLANG_PATH=/lib"
+                "LD_LIBRARY_PATH=/lib/cxx"
                 "HOME=${home}"
                 "HANZO_WORK_DIR=${work}"
                 "HANZO_DATA_DIR=${dataDir}"
