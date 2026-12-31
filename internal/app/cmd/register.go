@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 
 	"github.com/hanzoai/runner/internal/pkg/client"
@@ -361,6 +362,12 @@ func doRegister(ctx context.Context, cfg *config.Config, inputs *registerInputs)
 		l, _ := labels.Parse(v)
 		ls[i] = l.Name
 	}
+	jobID, ephemeral, err := resolveRegisterJob(reg.Ephemeral)
+	if err != nil {
+		return err
+	}
+	reg.Ephemeral = ephemeral
+
 	// register new runner.
 	// Registering is also the reachability check: nothing else has to prove
 	// Hanzo Factory is there first.
@@ -368,7 +375,8 @@ func doRegister(ctx context.Context, cfg *config.Config, inputs *registerInputs)
 		Name:      reg.Name,
 		Version:   ver.Version(),
 		Labels:    ls,
-		Ephemeral: reg.Ephemeral,
+		Ephemeral: ephemeral,
+		Job:       jobID,
 		Owner:     inputs.Owner,
 	})
 	if err != nil {
@@ -380,7 +388,7 @@ func doRegister(ctx context.Context, cfg *config.Config, inputs *registerInputs)
 	reg.UUID = out.Runner.UUID
 	reg.Name = out.Runner.Name
 
-	if inputs.Ephemeral != out.Runner.Ephemeral {
+	if ephemeral != out.Runner.Ephemeral {
 		// TODO we cannot remove the configuration via runner api, if we return an error here we just fill the database
 		log.Error("poller: cannot register new runner as ephemeral upgrade Hanzo Git to gain security, run-once will be used automatically")
 	}
@@ -389,4 +397,16 @@ func doRegister(ctx context.Context, cfg *config.Config, inputs *registerInputs)
 		return fmt.Errorf("failed to save runner config: %w", err)
 	}
 	return nil
+}
+
+func resolveRegisterJob(flagEphemeral bool) (int64, bool, error) {
+	raw := strings.TrimSpace(os.Getenv("HANZO_RUNNER_JOB"))
+	if raw == "" {
+		return 0, flagEphemeral, nil
+	}
+	parsed, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || parsed <= 0 {
+		return 0, false, fmt.Errorf("HANZO_RUNNER_JOB %q is not a valid job id", raw)
+	}
+	return parsed, true, nil
 }
