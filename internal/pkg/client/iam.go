@@ -37,7 +37,8 @@ const leeway = time.Minute
 // because its owner replaces it before it expires.
 type Account struct {
 	issuer    string
-	assertion string // the file the owner's runner credential is in
+	assertion string // file path or inline JWT when inline is true
+	inline    bool   // assertion holds a raw JWT rather than a file path
 	audience  string
 	private   bool // the file is its reader's alone: a host's broker, whose steps run as another user
 	http      *http.Client
@@ -46,6 +47,18 @@ type Account struct {
 	token   string
 	expires time.Time
 	url     string // the token endpoint, found once in the issuer's discovery document
+}
+
+// isInlineJWT reports whether v looks like a compact JWS/JWT (header.payload.sig)
+// rather than a filesystem path, enabling zero-Secret, zero-sidecar Native Hanzo IAM
+// authentication inside ephemeral microVM runner pods.
+func isInlineJWT(v string) bool {
+	s := strings.TrimSpace(v)
+	if s == "" || strings.ContainsAny(s, "/\\\n\r\t ") {
+		return false
+	}
+	parts := strings.Split(s, ".")
+	return len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != ""
 }
 
 // AccountFromEnv reads the credential from HANZO_IAM_ISSUER and HANZO_IAM_ASSERTION (the
@@ -60,9 +73,12 @@ func AccountFromEnv() (*Account, error) { return accountFromEnv(false) }
 func HostAccountFromEnv() (*Account, error) { return accountFromEnv(true) }
 
 func accountFromEnv(private bool) (*Account, error) {
+	rawAssertion := strings.TrimSpace(os.Getenv("HANZO_IAM_ASSERTION"))
+	inline := !private && isInlineJWT(rawAssertion)
 	a := &Account{
 		issuer:    strings.TrimRight(os.Getenv("HANZO_IAM_ISSUER"), "/"),
-		assertion: os.Getenv("HANZO_IAM_ASSERTION"),
+		assertion: rawAssertion,
+		inline:    inline,
 		audience:  os.Getenv("HANZO_IAM_AUDIENCE"),
 		private:   private,
 		http:      &http.Client{Timeout: 10 * time.Second},
@@ -75,6 +91,11 @@ func accountFromEnv(private bool) (*Account, error) {
 			return nil, fmt.Errorf("%s is not set: the runner signs in with its owner's Hanzo IAM runner credential", name)
 		}
 	}
+	if inline {
+		// Scrub from process env immediately once captured in memory so child
+		// workflow step processes never inherit the runner's IAM assertion.
+		_ = os.Unsetenv("HANZO_IAM_ASSERTION")
+	}
 	if private {
 		if _, err := a.credential(); err != nil {
 			return nil, err
@@ -83,8 +104,12 @@ func accountFromEnv(private bool) (*Account, error) {
 	return a, nil
 }
 
-// credential is what the file holds, read as its owner and no one else when the account is private.
+// credential returns the assertion JWT — directly from memory when inline, or
+// read from disk (enforcing private custody when private is true).
 func (a *Account) credential() ([]byte, error) {
+	if a.inline {
+		return []byte(a.assertion), nil
+	}
 	if !a.private {
 		return os.ReadFile(a.assertion)
 	}

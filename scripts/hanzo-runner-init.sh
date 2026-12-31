@@ -172,22 +172,22 @@ if [ "$#" -gt 0 ]; then
 fi
 
 # 5. Auto-detect Factory CI runner mode vs. interactive /v1/dev & /v1/agent sandbox.
-if [ -n "${RUNNER_INSTANCE_URL:-}${RUNNER_URL:-}${HANZO_RUNNER_BROKER:-}${RUNNER_LABELS:-}${RUNNER_REGISTRATION_TOKEN:-}" ]; then
-  if [ -n "${HANZO_IAM_ISSUER:-}${HANZO_IAM_ASSERTION:-}" ]; then
-    fail "job runner container must not hold HANZO_IAM_ISSUER or HANZO_IAM_ASSERTION; credentials belong exclusively to the broker"
-  fi
-
+if [ -n "${RUNNER_INSTANCE_URL:-}${RUNNER_URL:-}${HANZO_RUNNER_BROKER:-}${RUNNER_LABELS:-}${RUNNER_REGISTRATION_TOKEN:-}${HANZO_IAM_ASSERTION:-}" ]; then
   export RUNNER_INSTANCE_URL="${RUNNER_INSTANCE_URL:-${RUNNER_URL:-}}"
   export RUNNER_URL="${RUNNER_URL:-${RUNNER_INSTANCE_URL:-}}"
   [ -n "$RUNNER_INSTANCE_URL" ] || fail "RUNNER_INSTANCE_URL (or RUNNER_URL) is required in CI runner mode"
   reject_insecure_endpoint "RUNNER_INSTANCE_URL" "$RUNNER_INSTANCE_URL"
 
-  if [ -z "${RUNNER_REGISTRATION_TOKEN:-}" ]; then
+  if [ -n "${HANZO_IAM_ISSUER:-}" ]; then
+    reject_insecure_endpoint "HANZO_IAM_ISSUER" "$HANZO_IAM_ISSUER"
+  fi
+
+  if [ -z "${RUNNER_REGISTRATION_TOKEN:-}" ] && [ -z "${HANZO_IAM_ASSERTION:-}" ]; then
     export HANZO_RUNNER_BROKER="${HANZO_RUNNER_BROKER:-zap+unix:///run/hanzo-broker/broker.sock}"
   fi
   if [ -n "${HANZO_RUNNER_BROKER:-}" ]; then
-    if [ -n "${RUNNER_REGISTRATION_TOKEN:-}" ]; then
-      fail "RUNNER_REGISTRATION_TOKEN must not be set alongside HANZO_RUNNER_BROKER"
+    if [ -n "${RUNNER_REGISTRATION_TOKEN:-}" ] || [ -n "${HANZO_IAM_ASSERTION:-}" ] || [ -n "${HANZO_IAM_ISSUER:-}" ]; then
+      fail "HANZO_RUNNER_BROKER must not be set alongside direct IAM or registration credentials"
     fi
     reject_insecure_endpoint "HANZO_RUNNER_BROKER" "$HANZO_RUNNER_BROKER"
     case "$HANZO_RUNNER_BROKER" in

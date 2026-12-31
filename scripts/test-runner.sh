@@ -198,6 +198,18 @@ grep -Fxq "zap+unix://$rtmp/brokerdir/broker.sock" "$rtmp/ci_uds.out.register" |
 grep -Fq "BROKER=zap+unix://$rtmp/brokerdir/broker.sock" "$rtmp/ci_uds.out" || fail "broker UDS handoff to runner daemon failed"
 echo "ok: broker UDS handoff lets Go inotify waitForBroker await sidecar bind"
 
+# Direct Native Hanzo IAM execution (zero broker sidecar, zero K8s Secret)
+run_init MOCK_OUT="$rtmp/ci_iam.out" HANZO_DATA_DIR="$rtmp/data-iam" \
+  RUNNER_INSTANCE_URL="https://factory.hanzo.ai" \
+  HANZO_IAM_ISSUER="https://hanzo.ai" \
+  HANZO_IAM_ASSERTION="eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJydW5uZXIifQ.sig" \
+  RUNNER_LABELS="linux-amd64" \
+  RUNNER_EPHEMERAL="true" \
+  sh "$runner_init"
+grep -Fq "BROKER= " "$rtmp/ci_iam.out" || fail "Native IAM direct mode unexpectedly set HANZO_RUNNER_BROKER"
+grep -Fq -- "--once" "$rtmp/ci_iam.out" || fail "Native IAM direct mode missing --once"
+echo "ok: direct Native Hanzo IAM auth runs with zero broker sidecar"
+
 # A failure for the wrong reason is a broken fixture.
 expect_refusal() {
   reason=$1
@@ -210,10 +222,12 @@ expect_refusal "HANZO_RUNNER_BROKER refuses plaintext HTTP" \
   HANZO_RUNNER_BROKER="${plain_http}127.0.0.1:8099" sh "$runner_init" true
 expect_refusal "RUNNER_INSTANCE_URL refuses plaintext HTTP" \
   RUNNER_INSTANCE_URL="${plain_http}factory.zt" sh "$runner_init" true
+expect_refusal "HANZO_IAM_ISSUER refuses plaintext HTTP" \
+  RUNNER_INSTANCE_URL="https://factory.hanzo.ai" HANZO_IAM_ISSUER="${plain_http}hanzo.ai" HANZO_IAM_ASSERTION="eyJ.eyJ.sig" sh "$runner_init"
 expect_refusal "HANZO_OCI_REGISTRY refuses legacy Kubernetes internal DNS" \
   HANZO_OCI_REGISTRY="https://oci${svc_cluster}" sh "$runner_init" true
-expect_refusal "job runner container must not hold HANZO_IAM_ISSUER or HANZO_IAM_ASSERTION" \
-  RUNNER_INSTANCE_URL="https://factory.hanzo.ai" HANZO_IAM_ASSERTION="/run/secrets/token" sh "$runner_init"
+expect_refusal "HANZO_RUNNER_BROKER must not be set alongside direct IAM" \
+  RUNNER_INSTANCE_URL="https://factory.hanzo.ai" HANZO_RUNNER_BROKER="https://broker.zt" HANZO_IAM_ASSERTION="eyJ.eyJ.sig" sh "$runner_init"
 
 if [ "$failures" -ne 0 ]; then
   printf 'FAILED: %d check(s) failed\n' "$failures" >&2

@@ -320,3 +320,25 @@ func TestEndpointFallsBackToV1IAMDiscovery(t *testing.T) {
 		require.ErrorContains(t, err, "is not the issuer it says it is")
 	})
 }
+
+func TestAccountInlineJWTDirectNativeIAMAndEnvScrub(t *testing.T) {
+	var grants atomic.Int32
+	var seen atomic.Value
+	idp := issuer(t, 3600, &grants, &seen)
+
+	jwtVal := "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJydW5uZXItMSJ9.c2lnbmF0dXJl"
+	t.Setenv("HANZO_RUNNER_BROKER", "")
+	t.Setenv("RUNNER_REGISTRATION_TOKEN", "")
+	t.Setenv("HANZO_IAM_ISSUER", idp.URL)
+	t.Setenv("HANZO_IAM_ASSERTION", jwtVal)
+
+	tokens, err := TokensFromEnv()
+	require.NoError(t, err)
+	assert.Empty(t, os.Getenv("HANZO_IAM_ASSERTION"), "inline assertion must be scrubbed from process env immediately")
+
+	tok, err := tokens.Token(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "token-1", tok)
+	assert.EqualValues(t, 1, grants.Load())
+	assert.Equal(t, jwtVal, seen.Load().(url.Values).Get("assertion"))
+}

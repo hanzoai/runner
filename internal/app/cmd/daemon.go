@@ -5,7 +5,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -72,12 +71,8 @@ func runDaemon(ctx context.Context, daemArgs *daemonArgs, configFile *string) fu
 			log.Infof("labels updated to: %v", reg.Labels)
 		}
 
-		// The daemon runs the steps of every job it takes, as itself, so it holds no credential: it
-		// reaches Hanzo Factory through a broker (`runner broker`, in a pod's other container or a host's
-		// own user) that does, unless RUNNER_REGISTRATION_TOKEN was provided directly.
-		if client.BrokerFromEnv() == "" && client.RegistrationTokenFromEnv() == "" {
-			return errors.New("HANZO_RUNNER_BROKER names no broker: the daemon holds no credential, and `runner broker` presents it")
-		}
+		// Authenticate directly via Native Hanzo IAM (HANZO_IAM_ISSUER + HANZO_IAM_ASSERTION),
+		// RUNNER_REGISTRATION_TOKEN, or legacy HANZO_RUNNER_BROKER.
 		account, err := client.TokensFromEnv()
 		if err != nil {
 			return err
