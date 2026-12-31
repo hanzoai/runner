@@ -340,5 +340,5 @@ func TestAccountInlineJWTDirectNativeIAMAndEnvScrub(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "token-1", tok)
 	assert.EqualValues(t, 1, grants.Load())
-	assert.Equal(t, jwtVal, seen.Load().(url.Values).Get("assertion"))
+	assert.Equal(t, jwtVal, seen.Load().(string))
 }
