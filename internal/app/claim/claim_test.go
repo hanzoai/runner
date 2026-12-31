@@ -28,35 +28,6 @@ type token string
 
 func (t token) Token(context.Context) (string, error) { return string(t), nil }
 
-func TestClaimRepeatsAfter504(t *testing.T) {
-	app := zip.New(zip.Config{DisableStartupMessage: true})
-	app.Post("/v1/runner/task", func(context.Context, *factory.TaskIn) (*factory.TaskOut, error) {
-		return &factory.TaskOut{Task: &factory.Task{ID: 42}}, nil
-	})
-	require.NoError(t, app.Build())
-	factoryOps := adaptor.FiberApp(app.Fiber())
-	var asks atomic.Int32
-	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if asks.Add(1) == 1 {
-			http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
-			return
-		}
-		factoryOps.ServeHTTP(w, r)
-	}))
-	t.Cleanup(edge.Close)
-	cli, err := client.New(edge.URL, "handle", token("iam-token"), false, 5*time.Second)
-	require.NoError(t, err)
-
-	runs := 0
-	require.NoError(t, Run(t.Context(), cli, func(_ context.Context, got *factory.Task) error {
-		runs++
-		require.Equal(t, int64(42), got.ID)
-		return nil
-	}, time.Minute))
-	require.Equal(t, 1, runs)
-	require.Equal(t, int32(2), asks.Load())
-}
-
 func TestRunOnce(t *testing.T) {
 	task := &factory.Task{ID: 42}
 	reportErr := errors.New("final report failed")
@@ -136,4 +107,78 @@ func TestRunnerPanic(t *testing.T) {
 	}, time.Minute)
 	require.ErrorContains(t, err, "runner panic")
 	require.NotContains(t, err.Error(), "task payload")
+}
+
+// factoryEdge serves a task claim and its reports over a real client. gone is how many of
+// the first requests the edge gives up on, and report answers each state report.
+func factoryEdge(t *testing.T, gone int32, report func() error) (client.Client, *atomic.Int32) {
+	t.Helper()
+	app := zip.New(zip.Config{DisableStartupMessage: true})
+	app.Post("/v1/runner/task", func(context.Context, *factory.TaskIn) (*factory.TaskOut, error) {
+		return &factory.TaskOut{Task: &factory.Task{ID: 42}}, nil
+	})
+	app.Post("/v1/runner/state", func(_ context.Context, in *factory.StateIn) (*factory.StateOut, error) {
+		if err := report(); err != nil {
+			return nil, err
+		}
+		return &factory.StateOut{State: in.State}, nil
+	})
+	require.NoError(t, app.Build())
+	ops := adaptor.FiberApp(app.Fiber())
+	asks := new(atomic.Int32)
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if asks.Add(1) <= gone {
+			http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+			return
+		}
+		ops.ServeHTTP(w, r)
+	}))
+	t.Cleanup(edge.Close)
+	cli, err := client.New(edge.URL, "handle", token("iam-token"), false, 5*time.Second)
+	require.NoError(t, err)
+	return cli, asks
+}
+
+func TestClaimRepeatsAfter504(t *testing.T) {
+	cli, asks := factoryEdge(t, 1, func() error { return nil })
+	runs := 0
+	require.NoError(t, Run(t.Context(), cli, func(_ context.Context, got *factory.Task) error {
+		runs++
+		require.Equal(t, int64(42), got.ID)
+		return nil
+	}, time.Minute))
+	require.Equal(t, 1, runs)
+	require.Equal(t, int32(3), asks.Load(), "a lost claim, the claim and the first report")
+}
+
+func TestNothingRunsBeforeTheReportIsTaken(t *testing.T) {
+	arrived, taken := make(chan struct{}), make(chan struct{})
+	cli, _ := factoryEdge(t, 0, func() error {
+		close(arrived)
+		<-taken
+		return nil
+	})
+	var ran atomic.Bool
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(t.Context(), cli, func(context.Context, *factory.Task) error {
+			ran.Store(true)
+			return nil
+		}, time.Minute)
+	}()
+	<-arrived
+	require.Never(t, ran.Load, 200*time.Millisecond, 10*time.Millisecond)
+	close(taken)
+	require.NoError(t, <-done)
+	require.True(t, ran.Load())
+}
+
+func TestRefusedReportRunsNothing(t *testing.T) {
+	cli, asks := factoryEdge(t, 0, func() error { return zip.ErrForbidden("not this runner's task") })
+	err := Run(t.Context(), cli, func(context.Context, *factory.Task) error {
+		t.Error("a task ran without its report")
+		return nil
+	}, time.Minute)
+	require.ErrorContains(t, err, "first report of task 42")
+	require.Equal(t, int32(2), asks.Load())
 }
