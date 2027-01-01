@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestConnectForge(t *testing.T) {
+func TestConnectFactory(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		fail             error
@@ -23,9 +23,9 @@ func TestConnectForge(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls, waits := 0, 0
-			conn, err := connectForge("forge", tc.budget, func(addr string, d time.Duration) (net.Conn, error) {
+			conn, err := connectFactory("factory", tc.budget, func(addr string, d time.Duration) (net.Conn, error) {
 				calls++
-				if addr != "forge" || d <= 0 || d > tc.budget || d > 2*time.Second {
+				if addr != "factory" || d <= 0 || d > tc.budget || d > 2*time.Second {
 					t.Fatal(addr, d)
 				}
 				if calls == tc.recoverAt {

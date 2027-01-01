@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +17,6 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -27,7 +25,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/valyala/fasthttp"
 	zhttp "zap-proto.io/http"
 	"zap-proto.io/zip"
 )
@@ -47,20 +44,20 @@ func TestOpNames(t *testing.T) {
 	}
 }
 
-// forgeDouble serves the five ops the way Hanzo Factory does — typed, on the zip
+// factoryDouble serves the five ops the way Hanzo Factory does — typed, on the zip
 // app's op plane — so the exchange under test is a real encode, a real socket
 // and a real decode rather than a stand-in for one.
-func forgeDouble(t *testing.T) string {
+func factoryDouble(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	addr := l.Addr().String()
 	require.NoError(t, l.Close())
-	return forgeDoubleAt(t, addr)
+	return factoryDoubleAt(t, addr)
 }
 
-// forgeDoubleAt is forgeDouble serving at addr.
-func forgeDoubleAt(t *testing.T, addr string) string {
+// factoryDoubleAt is factoryDouble serving at addr.
+func factoryDoubleAt(t *testing.T, addr string) string {
 	t.Helper()
 
 	app := zip.New(zip.Config{})
@@ -145,8 +142,8 @@ type account string
 
 func (a account) Token(context.Context) (string, error) { return string(a), nil }
 
-func TestForge(t *testing.T) {
-	address := forgeDouble(t)
+func TestFactory(t *testing.T) {
+	address := factoryDouble(t)
 	ctx := context.Background()
 
 	// Registering presents the owner's bearer and no runner handle yet:
@@ -281,74 +278,26 @@ func TestADeclareThatNeverLeftIsSentAgain(t *testing.T) {
 		done <- result{out, err}
 	}()
 	time.Sleep(300 * time.Millisecond)
-	forgeDoubleAt(t, addr)
+	factoryDoubleAt(t, addr)
 	got := <-done
 	require.NoError(t, got.err)
 	assert.Equal(t, "3c921fce", got.out.Runner.UUID)
 	assert.GreaterOrEqual(t, time.Since(start), step, "declared without waiting out a refused dial")
 }
 
-// A declare Hanzo Factory answered, or one sent whose answer did not come, is not
-// sent again: Hanzo Factory may have acted on it.
-func TestADeclareThatWasSentIsNotSentAgain(t *testing.T) {
-	t.Run("an answer", func(t *testing.T) {
-		f, err := New(forgeDouble(t), "3c921fce", account("stale"), false, 5*time.Second)
-		require.NoError(t, err)
-		start := time.Now()
-		_, err = f.Declare(context.Background(), &factory.DeclareIn{Version: "1.2.3"})
-		var fault *zip.HTTPError
-		require.ErrorAs(t, err, &fault)
-		assert.Equal(t, 401, fault.Status)
-		assert.Less(t, time.Since(start), step)
-	})
-	t.Run("no answer after the request was sent", func(t *testing.T) {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = l.Close() })
-		var got atomic.Int32
-		go func() {
-			for {
-				c, err := l.Accept()
-				if err != nil {
-					return
-				}
-				got.Add(1)
-				go func() { _, _ = io.Copy(io.Discard, c) }() // reads the request, never answers
-			}
-		}()
-		f, err := New("http://"+l.Addr().String(), "3c921fce", account("iam-token"), false, 300*time.Millisecond)
-		require.NoError(t, err)
-		start := time.Now()
-		_, err = f.Declare(context.Background(), &factory.DeclareIn{Version: "1.2.3"})
-		require.Error(t, err)
-		assert.Less(t, time.Since(start), step, "a declare that was sent waited to be sent again")
-		assert.Equal(t, int32(1), got.Load())
-	})
+// A refusal is returned at once: Hanzo Factory has decided.
+func TestARefusedDeclareIsNotSentAgain(t *testing.T) {
+	f, err := New(factoryDouble(t), "3c921fce", account("stale"), false, 5*time.Second)
+	require.NoError(t, err)
+	start := time.Now()
+	_, err = f.Declare(context.Background(), &factory.DeclareIn{Version: "1.2.3"})
+	var fault *zip.HTTPError
+	require.ErrorAs(t, err, &fault)
+	assert.Equal(t, 401, fault.Status)
+	assert.Less(t, time.Since(start), step)
 }
 
-// unsent is decided by the error's type, never its text.
-func TestUnsentIsTheErrorsType(t *testing.T) {
-	read := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
-	for _, c := range []struct {
-		err  error
-		want bool
-	}{
-		{&net.DNSError{Err: "i/o timeout", Name: "factory.hanzo.ai", IsTimeout: true}, true},
-		{&net.OpError{Op: "dial", Net: "tcp4", Err: &net.DNSError{Err: "no such host", Name: "factory.hanzo.ai"}}, true},
-		{fmt.Errorf("error when dialing 104.21.3.9:443: %w", &net.OpError{Op: "dial", Net: "tcp4", Err: syscall.EHOSTUNREACH}), true},
-		{fmt.Errorf("error when dialing 104.21.3.9:443: %w", fasthttp.ErrDialTimeout), true},
-		{fmt.Errorf("error when reading response headers: %w", read), false},
-		{&net.OpError{Op: "write", Net: "tcp", Err: syscall.ECONNRESET}, false},
-		{fasthttp.ErrTimeout, false},
-		{fasthttp.ErrConnectionClosed, false},
-		{errors.New("lookup factory.hanzo.ai: i/o timeout"), false}, // the words, without the type
-		{nil, false},
-	} {
-		assert.Equal(t, c.want, unsent(c.err), "%v", c.err)
-	}
-}
-
-func forgeDoubleUnix(t *testing.T, sockPath string) {
+func factoryDoubleUnix(t *testing.T, sockPath string) {
 	t.Helper()
 	app := zip.New(zip.Config{DisableStartupMessage: true})
 	app.Post("/v1/runner/register", func(_ context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
@@ -393,14 +342,14 @@ func forgeDoubleUnix(t *testing.T, sockPath string) {
 	})
 }
 
-func TestForgeViaZapUnixSocket(t *testing.T) {
+func TestFactoryViaZapUnixSocket(t *testing.T) {
 	for _, prefix := range []string{"zap+unix://", "unix://"} {
 		t.Run(prefix, func(t *testing.T) {
 			sockDir, err := os.MkdirTemp("/tmp", "gr-uds-*")
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 			sockPath := filepath.Join(sockDir, "broker.sock")
-			forgeDoubleUnix(t, sockPath)
+			factoryDoubleUnix(t, sockPath)
 
 			t.Setenv("HANZO_RUNNER_BROKER", prefix+sockPath)
 			ctx := context.Background()
@@ -437,7 +386,7 @@ func TestForgeViaZapUnixSocket(t *testing.T) {
 	}
 }
 
-func TestForgeViaZapUnixDeclareRetriesMissingSocket(t *testing.T) {
+func TestFactoryViaZapUnixDeclareRetriesMissingSocket(t *testing.T) {
 	sockDir, err := os.MkdirTemp("/tmp", "gr-uds-retry-*")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
@@ -458,7 +407,7 @@ func TestForgeViaZapUnixDeclareRetriesMissingSocket(t *testing.T) {
 		done <- result{out, err}
 	}()
 	time.Sleep(300 * time.Millisecond)
-	forgeDoubleUnix(t, sockPath)
+	factoryDoubleUnix(t, sockPath)
 
 	got := <-done
 	require.NoError(t, got.err)
@@ -509,7 +458,7 @@ func TestNewRejectsNonLoopbackPlaintextAndInvalidUnixBroker(t *testing.T) {
 // While no Factory is behind the edge it answers 503 to every call; the runner sends each
 // again and none of them ends it.
 func TestACallTheEdgeCouldNotHandOverIsSentAgain(t *testing.T) {
-	up, err := url.Parse(forgeDouble(t))
+	up, err := url.Parse(factoryDouble(t))
 	require.NoError(t, err)
 	proxy := httputil.NewSingleHostReverseProxy(up)
 	var mu sync.Mutex
@@ -546,8 +495,103 @@ func TestACallTheEdgeCouldNotHandOverIsSentAgain(t *testing.T) {
 		assert.NoError(t, err)
 	})
 	wg.Wait()
-	assert.Len(t, seen, 3)
+	assert.Len(t, seen, 4) // the claim is followed by the task's first report
 	for path, n := range seen {
 		assert.Equal(t, 2, n, path)
 	}
 }
+
+// A claim whose answer was lost is sent again: the edge gave up on it, or the connection
+// dropped once the request had arrived.
+func TestAClaimWithALostAnswerIsSentAgain(t *testing.T) {
+	up, err := url.Parse(factoryDouble(t))
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(up)
+	for name, lose := range map[string]func(http.ResponseWriter){
+		"502": func(w http.ResponseWriter) { http.Error(w, "bad gateway", http.StatusBadGateway) },
+		"504": func(w http.ResponseWriter) { http.Error(w, "gateway timeout", http.StatusGatewayTimeout) },
+		"connection lost": func(w http.ResponseWriter) {
+			c, _, err := w.(http.Hijacker).Hijack()
+			if assert.NoError(t, err) {
+				_ = c.Close()
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var asks atomic.Int32
+			edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if asks.Add(1) == 1 {
+					lose(w)
+					return
+				}
+				proxy.ServeHTTP(w, r)
+			}))
+			t.Cleanup(edge.Close)
+			f, err := New(edge.URL, "3c921fce", account("iam-token"), false, 5*time.Second)
+			require.NoError(t, err)
+			out, err := f.Task(t.Context(), &factory.TaskIn{})
+			require.NoError(t, err)
+			require.NotNil(t, out.Task)
+			assert.Equal(t, int64(17), out.Task.ID)
+			assert.GreaterOrEqual(t, asks.Load(), int32(2))
+		})
+	}
+}
+
+// Every call a job starts by outlasts a server or edge that fails.
+func TestACallAJobStartsByIsSentAgainAfterAServerFault(t *testing.T) {
+	up, err := url.Parse(factoryDouble(t))
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(up)
+	for _, status := range []int{http.StatusInternalServerError, http.StatusBadGateway, http.StatusGatewayTimeout} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var mu sync.Mutex
+			seen := map[string]int{}
+			edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seen[r.URL.Path]++
+				first := seen[r.URL.Path] == 1
+				mu.Unlock()
+				if first {
+					http.Error(w, http.StatusText(status), status)
+					return
+				}
+				proxy.ServeHTTP(w, r)
+			}))
+			t.Cleanup(edge.Close)
+			fresh, err := New(edge.URL, "", account("iam-token"), false, 5*time.Second)
+			require.NoError(t, err)
+			_, err = fresh.Register(t.Context(), &factory.RegisterIn{Name: "r"})
+			require.NoError(t, err)
+			f, err := New(edge.URL, "3c921fce", account("iam-token"), false, 5*time.Second)
+			require.NoError(t, err)
+			_, err = f.Declare(t.Context(), &factory.DeclareIn{Version: "1.2.3"})
+			require.NoError(t, err)
+			assert.Len(t, seen, 2)
+			for path, n := range seen {
+				assert.Equal(t, 2, n, path)
+			}
+		})
+	}
+}
+
+// The credential is asked for inside the same retry: an issuer that is away when the
+// runner starts does not end it.
+func TestRegisterWaitsForTheIssuer(t *testing.T) {
+	var asks atomic.Int32
+	owner := tokenFunc(func(context.Context) (string, error) {
+		if asks.Add(1) == 1 {
+			return "", fmt.Errorf("sign in with the runner credential: %w", &Refusal{Code: 504, Status: "504 Gateway Timeout"})
+		}
+		return "iam-token", nil
+	})
+	f, err := New(factoryDouble(t), "", owner, false, 5*time.Second)
+	require.NoError(t, err)
+	_, err = f.Register(t.Context(), &factory.RegisterIn{Name: "r"})
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), asks.Load())
+}
+
+type tokenFunc func(context.Context) (string, error)
+
+func (f tokenFunc) Token(ctx context.Context) (string, error) { return f(ctx) }

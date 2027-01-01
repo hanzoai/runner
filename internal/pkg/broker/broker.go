@@ -64,6 +64,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hanzoai/runner/internal/pkg/client"
 	"github.com/hanzoai/runner/internal/pkg/custody"
 	factory "hanzo.ai/git/modules/actions/runner"
 
@@ -162,8 +163,9 @@ type Broker struct {
 
 	state string // where a host's handle is kept; empty for a pod, whose broker dies with it
 
-	mu   sync.Mutex
-	uuid string // the handle the one registration returned
+	mu      sync.Mutex
+	uuid    string    // the handle the one registration returned
+	refused time.Time // when IAM first answered with 400 since it last granted a token
 }
 
 // New returns a broker for Hanzo Factory at upstream, for the one job this pod was started for.
@@ -497,16 +499,47 @@ func (b *Broker) authorize(ctx context.Context, presented string) (factory.Crede
 		return factory.Credential{}, zip.ErrForbidden("not this runner")
 	}
 	token, err := b.tokens.Token(ctx)
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if err != nil {
 		slog.Error("broker: iam token failed", "op", "authorize", "err", err)
-		return factory.Credential{}, zip.Errorf(502, "iam token: %v", err)
+		// Nothing was sent to Factory: 503 says so, and 401 that IAM's refusal is final.
+		var refused *client.Refusal
+		if errors.As(err, &refused) && !(retryToken(err) && b.rolling(err)) {
+			return factory.Credential{}, zip.Errorf(401, "iam token: %v", err)
+		}
+		return factory.Credential{}, zip.Errorf(503, "iam token: %v", err)
 	}
+	b.refused = time.Time{}
 	return factory.Credential{UUID: uuid, Token: "Bearer " + token}, nil
 }
 
-// retryTokenTransport is only for IAM before enrollment. Once a request may
-// have reached Factory, a timeout is ambiguous and must never signal a retry.
-func retryTokenTransport(err error) bool {
+// rollover is how long from its first 400 IAM is taken to be replacing its replicas.
+const rollover = time.Minute
+
+// rolling reports whether a token IAM did not grant is still worth asking for: a 400 is
+// only for rollover, and after it is the refusal it says. The caller holds b.mu.
+func (b *Broker) rolling(err error) bool {
+	var refused *client.Refusal
+	if !errors.As(err, &refused) || refused.Code != 400 {
+		return true
+	}
+	if b.refused.IsZero() {
+		b.refused = time.Now()
+	}
+	return time.Since(b.refused) < rollover
+}
+
+// retryToken reports whether IAM may still grant the token it did not: it was not reached in
+// time, it answered with a temporary fault, or a replica answered 400. While IAM's replicas are
+// replaced one at a time, one that predates a credential refuses it and the next grants it. It
+// is only for IAM, before anything is sent on: once a request may have reached Factory, a
+// timeout is ambiguous and must never signal a retry.
+func retryToken(err error) bool {
+	var refused *client.Refusal
+	if errors.As(err, &refused) {
+		return refused.Code == 400 || client.Transient(err)
+	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
 		return true
@@ -528,12 +561,13 @@ func (b *Broker) register(ctx context.Context, in *factory.RegisterIn) (*factory
 	if err != nil {
 		// The job-bound runner already backs off on 503. Here it is safe:
 		// we hold the one-registration lock and have not forwarded anything.
-		if !b.host() && ctx.Err() == nil && retryTokenTransport(err) {
+		if !b.host() && ctx.Err() == nil && retryToken(err) && b.rolling(err) {
 			return nil, zip.Errorf(503, "IAM unavailable before runner registration")
 		}
 		slog.Error("broker: iam token failed", "op", "register", "err", err)
 		return nil, zip.Errorf(502, "iam token: %v", err)
 	}
+	b.refused = time.Time{}
 	var req factory.RegisterIn
 	if in != nil {
 		req = *in
