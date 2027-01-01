@@ -67,6 +67,7 @@
             gcc
             gnumake
             cmake
+            ninja
             perl
             (lib.lowPrio clang)
             (lib.getLib llvmPackages.libclang)
@@ -83,7 +84,6 @@
           ++ lib.optional (pkgs ? yq-go) pkgs.yq-go
           ++ lib.optional (pkgs ? pnpm) pkgs.pnpm
           ++ lib.optional (pkgs ? yarn) pkgs.yarn
-          ++ lib.optional (pkgs ? bun) pkgs.bun
 
           ++ lib.optional (pkgs ? lld) pkgs.lld
           ++ lib.optional (pkgs ? openssl) pkgs.openssl
@@ -218,12 +218,14 @@ EOF
             PKG_CONFIG_PATH="$out/lib/pkgconfig" bash ${./scripts/test-desktop.sh}
           '';
 
-          # Programs a job downloads, Node among them, name the C++ runtime and
-          # carry no path to it. Only its two libraries are on the search path.
-          cxx = runCommand "hanzo-runner-cxx" { } ''
-            mkdir -p "$out/lib/cxx"
-            for name in libstdc++.so.6 libgcc_s.so.1; do
-              ln -s "$(readlink -e "${lib.getLib pkgs.stdenv.cc.cc}/lib/$name")" "$out/lib/cxx/$name"
+          # Programs a job downloads, Node and rustc among them, name these libraries
+          # and carry no path to them. Only these are on the search path, and they are
+          # the builds the image's own programs link.
+          loader = runCommand "hanzo-runner-loader" { } ''
+            mkdir -p "$out/lib/loader"
+            for lib in ${lib.getLib pkgs.stdenv.cc.cc}/lib/{libstdc++.so.6,libgcc_s.so.1,libatomic.so.1} \
+              ${lib.getLib pkgs.zlib}/lib/libz.so.1; do
+              ln -s "$(readlink -e "$lib")" "$out/lib/loader/''${lib##*/}"
             done
           '';
 
@@ -233,7 +235,7 @@ EOF
               vmTools
               postgresTest
               desktop
-              cxx
+              loader
               hanzoRunnerInit
               passwd
               group
@@ -253,7 +255,7 @@ EOF
               test -r "$out/lib/libclang.so"
               sh ${./scripts/test-vm-tools.sh} "$out"
               PATH="$out/bin:$PATH" sh ${./scripts/test-postgres.sh} "$out"
-              LD_LIBRARY_PATH="$out/lib/cxx" PATH="$out/bin:$PATH" sh ${./scripts/test-cxx.sh}
+              LD_LIBRARY_PATH="$out/lib/loader" PATH="$out/bin:$PATH" sh ${./scripts/test-loader.sh}
               PATH="$out/bin:$PATH" sh ${./scripts/test-rust.sh} ${rust.version} ${lib.concatStringsSep " " rust.targets}
             '';
           };
@@ -289,7 +291,8 @@ EOF
                 "CARGO_BUILD_JOBS=2"
                 "CMAKE_BUILD_PARALLEL_LEVEL=2"
                 "LIBCLANG_PATH=/lib"
-                "LD_LIBRARY_PATH=/lib/cxx"
+                "LD_LIBRARY_PATH=/lib/loader"
+                "RUSTUP_INIT_SKIP_PATH_CHECK=yes"
                 "HOME=${home}"
                 "HANZO_WORK_DIR=${work}"
                 "HANZO_DATA_DIR=${dataDir}"

@@ -1,0 +1,5 @@
+actions/checkout@v4
+actions/setup-go@v5
+actions/setup-node@v4
+dtolnay/rust-toolchain@stable
+oven-sh/setup-bun@v2

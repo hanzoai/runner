@@ -6,9 +6,26 @@
 #   - First-party hanzoai/runner compiled directly from this repo's source with
 #     github.com/hanzoai/act zero-Docker native hanzo-vm (:host) executor,
 #     Pure-PQ ZAP broker, and native Pure-PQ OCI v2 image pusher (`runner oci-push`)
-#   - First-party hanzoai/cli (`hanzo`) and hanzoai/spa (`spa`) compiled from source
-#   - Go 1.27.5 toolchain + Rust 1.100.1 + CMake/Perl/Clang/libclang + Node 22 + Python/uv + Bun/pnpm
+#   - First-party hanzoai/spa (`spa`) compiled from source, and the released
+#     hanzoai/cli (`hanzo`) and Bun 1.3.9 binaries pinned by their SHA-256
+#   - Go 1.27.5 toolchain + Rust 1.100.1 + CMake/Perl/Clang/libclang + Node 22 + Python/uv + Bun 1.3.9/pnpm
+#   - The tool and action caches a job's setup steps read, filled at build time
 #   - Zero unverified binary downloads, zero Docker daemon, zero plain HTTP, zero .svc
+
+# The released programs the image carries, each pinned by its SHA-256.
+FROM scratch AS release-amd64
+ADD --checksum=sha256:e79c7e812232f37ecd25802e54f1e39b092720b5bab2eff93c4b22ff411020ac \
+    https://github.com/hanzoai/cli/releases/download/v8.6.7/hanzo-linux-amd64.tar.gz /hanzo.tar.gz
+ADD --checksum=sha256:4680e80e44e32aa718560ceae85d22ecfbf2efb8f3641782e35e4b7efd65a1aa \
+    https://github.com/oven-sh/bun/releases/download/bun-v1.3.9/bun-linux-x64.zip /bun.zip
+
+FROM scratch AS release-arm64
+ADD --checksum=sha256:4ce49b78f4daa4fbbde7e429ef1d5a2f901b967aaaa8e3bb7146a990a60d78b5 \
+    https://github.com/hanzoai/cli/releases/download/v8.6.7/hanzo-linux-arm64.tar.gz /hanzo.tar.gz
+ADD --checksum=sha256:a2c2862bcc1fd1c0b3a8dcdc8c7efb5e2acd871eb20ed2f17617884ede81c844 \
+    https://github.com/oven-sh/bun/releases/download/bun-v1.3.9/bun-linux-aarch64.zip /bun.zip
+
+FROM release-${TARGETARCH} AS release
 
 FROM golang:1.27.5-bookworm AS go-builder
 
@@ -41,8 +58,7 @@ RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
 
 FROM nixos/nix:2.28.5 AS nix-builder
 
-ARG HANZO_CLI_REPO=https://factory.hanzo.ai/hanzoai/cli.git
-ARG HANZO_CLI_REF=main
+ARG TARGETARCH
 
 WORKDIR /build
 COPY flake.nix flake.lock runner.version ./
@@ -50,18 +66,19 @@ COPY scripts ./scripts
 COPY --from=go-builder /out/runner /tmp/out/runner
 COPY --from=go-builder /out/spa /tmp/out/spa
 COPY --from=go-builder /usr/local/go /tmp/out/go
+COPY --from=release / /tmp/out/
 
 # Materialize the reproducible Hanzo OS Runner Nix environment + full store closure,
-# install first-party runner/spa and Go 1.27.5, and compile first-party hanzo CLI.
-RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
-    --mount=type=bind,source=scripts/gitconfig,target=/run/hanzo.gitconfig \
-    set -eu; \
-    export GIT_CONFIG_GLOBAL=/run/hanzo.gitconfig; \
+# install first-party runner/spa, the hanzo CLI, Bun and Go 1.27.5, and fill the tool and
+# action caches. The store closure is dealt into eight trees, largest path first onto
+# the smallest, so that the image has no layer too large to move in one request.
+RUN set -eu; \
     printf 'experimental-features = nix-command flakes\nfilter-syscalls = false\n' >> /etc/nix/nix.conf; \
     nix build --no-link --print-out-paths .#runnerEnv > /tmp/env-path; \
     env_path="$(cat /tmp/env-path)"; \
-    mkdir -p /rootfs/nix/store \
-      /rootfs/bin \
+    mkdir -p /layers/0/nix/store /layers/1/nix/store /layers/2/nix/store /layers/3/nix/store \
+      /layers/4/nix/store /layers/5/nix/store /layers/6/nix/store /layers/7/nix/store; \
+    mkdir -p /rootfs/bin \
       /rootfs/usr/bin \
       /rootfs/usr/local/bin \
       /rootfs/lib \
@@ -77,9 +94,18 @@ RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
       /rootfs/home/sandbox/.cache/act \
       /rootfs/home/sandbox/.cache \
       /rootfs/home/sandbox/.config; \
-    nix path-info -r "$env_path" | while IFS= read -r sp; do \
-      cp -a "$sp" /rootfs/nix/store/; \
-    done; \
+    nix path-info -r -s "$env_path" > /tmp/closure; \
+    sort -k2,2nr /tmp/closure | { \
+      s0=0 s1=0 s2=0 s3=0 s4=0 s5=0 s6=0 s7=0; \
+      while read -r sp size; do \
+        least=0; \
+        for i in 1 2 3 4 5 6 7; do \
+          if eval "[ \$s$i -lt \$s$least ]"; then least=$i; fi; \
+        done; \
+        eval "s$least=\$((s$least + size))"; \
+        cp -a "$sp" "/layers/$least/nix/store/"; \
+      done; \
+    }; \
     cp -a "$env_path"/* /rootfs/; \
     if [ -e /rootfs/lib/ld-linux-x86-64.so.2 ]; then \
       ln -sf /lib/ld-linux-x86-64.so.2 /rootfs/lib64/ld-linux-x86-64.so.2; \
@@ -99,23 +125,47 @@ RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
     ln -sf /bin/hanzo-runner /rootfs/usr/local/bin/hanzo-runner; \
     install -m 0755 /tmp/out/spa /rootfs/bin/spa; \
     ln -sf /bin/spa /rootfs/usr/local/bin/spa; \
-    export PATH="$env_path/bin:$PATH" \
-           LIBCLANG_PATH="$env_path/lib" \
-           PKG_CONFIG_PATH="$env_path/lib/pkgconfig:$env_path/share/pkgconfig" \
-           SSL_CERT_FILE="$env_path/etc/ssl/certs/ca-bundle.crt" \
-           GIT_SSL_CAINFO="$env_path/etc/ssl/certs/ca-bundle.crt" \
-           CARGO_BUILD_JOBS=2 \
-           CMAKE_BUILD_PARALLEL_LEVEL=2; \
-    git clone --depth 1 --branch "${HANZO_CLI_REF}" "${HANZO_CLI_REPO}" /tmp/hanzo-cli; \
-    (cd /tmp/hanzo-cli && cargo build --release --bin hanzo && install -m 0755 target/release/hanzo /rootfs/bin/hanzo); \
+    tar -xzf /tmp/out/hanzo.tar.gz -C /rootfs/bin hanzo; \
+    chmod 0755 /rootfs/bin/hanzo; \
     ln -sf /bin/hanzo /rootfs/usr/local/bin/hanzo; \
+    "$env_path/bin/unzip" -q /tmp/out/bun.zip -d /tmp/out/bun; \
+    install -m 0755 /tmp/out/bun/*/bun /rootfs/bin/bun; \
+    ln -sf bun /rootfs/bin/bunx; \
+    mkdir -p /rootfs/home/sandbox/.bun/bin; \
+    ln -s /bin/bun /rootfs/home/sandbox/.bun/bin/bun; \
     ln -sf /opt/hostedtoolcache /rootfs/home/sandbox/.cache/act/tool_cache; \
-    rm -rf /tmp/hanzo-cli /tmp/out; \
+    case "$TARGETARCH" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) exit 1 ;; esac; \
+    tools=/rootfs/opt/hostedtoolcache; \
+    mkdir -p "$tools/go/1.27.5"; \
+    ln -s /usr/local/go "$tools/go/1.27.5/$arch"; \
+    : > "$tools/go/1.27.5/$arch.complete"; \
+    node="$(readlink -e "$env_path/bin/node")"; \
+    version="$("$node" --version)"; version="${version#v}"; \
+    mkdir -p "$tools/node/$version"; \
+    cp -a "${node%/bin/node}" "$tools/node/$version/$arch"; \
+    chmod -R u+w "$tools/node/$version/$arch"; \
+    grep -rIl '^#!/nix/store/[^ ]*/bin/node' "$tools/node/$version/$arch/lib/node_modules" | \
+      while IFS= read -r script; do "$env_path/bin/sed" -i '1s|^#!.*|#!/usr/bin/env node|' "$script"; done; \
+    : > "$tools/node/$version/$arch.complete"; \
+    while read -r uses; do \
+      dir="/rootfs/home/sandbox/.cache/act/$(printf '%s' "$uses" | sha256sum | cut -d' ' -f1)"; \
+      GIT_TERMINAL_PROMPT=0 git clone --quiet "https://github.com/${uses%@*}.git" "$dir"; \
+      git -C "$dir" checkout --quiet "${uses##*@}"; \
+    done < scripts/actions.txt; \
+    rm -rf /tmp/out; \
     chmod 1777 /rootfs/tmp /rootfs/var/tmp /rootfs/work /rootfs/data /rootfs/run/hanzo-broker; \
     chown -R 1000:1000 /rootfs/opt/hostedtoolcache /rootfs/work /rootfs/data /rootfs/home/sandbox
 
 FROM scratch
 
+COPY --from=nix-builder /layers/0/ /
+COPY --from=nix-builder /layers/1/ /
+COPY --from=nix-builder /layers/2/ /
+COPY --from=nix-builder /layers/3/ /
+COPY --from=nix-builder /layers/4/ /
+COPY --from=nix-builder /layers/5/ /
+COPY --from=nix-builder /layers/6/ /
+COPY --from=nix-builder /layers/7/ /
 COPY --from=nix-builder /rootfs/ /
 
 ENV PATH=/home/sandbox/.local/bin:/usr/local/go/bin:/usr/local/bin:/bin \
@@ -132,7 +182,8 @@ ENV PATH=/home/sandbox/.local/bin:/usr/local/go/bin:/usr/local/bin:/bin \
     CARGO_BUILD_JOBS=2 \
     CMAKE_BUILD_PARALLEL_LEVEL=2 \
     LIBCLANG_PATH=/lib \
-    LD_LIBRARY_PATH=/lib/cxx \
+    LD_LIBRARY_PATH=/lib/loader \
+    RUSTUP_INIT_SKIP_PATH_CHECK=yes \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     TZ=UTC \
@@ -159,7 +210,9 @@ RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/tes
     --mount=type=bind,source=scripts/test-vm-tools.sh,target=/tmp/test-vm-tools.sh \
     --mount=type=bind,source=scripts/test-postgres.sh,target=/tmp/test-postgres.sh \
     --mount=type=bind,source=scripts/test-desktop.sh,target=/tmp/test-desktop.sh \
-    --mount=type=bind,source=scripts/test-cxx.sh,target=/tmp/test-cxx.sh \
+    --mount=type=bind,source=scripts/test-loader.sh,target=/tmp/test-loader.sh \
+    --mount=type=bind,source=scripts/test-cache.sh,target=/tmp/test-cache.sh \
+    --mount=type=bind,source=scripts/actions.txt,target=/tmp/actions.txt \
     set -eu; \
     case "$TARGETARCH" in \
       amd64) host=x86_64-unknown-linux-gnu ;; \
@@ -170,7 +223,9 @@ RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/tes
     sh /tmp/test-vm-tools.sh; \
     sh /tmp/test-postgres.sh; \
     sh /tmp/test-desktop.sh; \
-    sh /tmp/test-cxx.sh; \
+    sh /tmp/test-loader.sh; \
+    sh /tmp/test-cache.sh; \
+    hanzo --version; \
     sh /tmp/test-rust.sh 1.100.1 "$host" x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin
 
 ENTRYPOINT ["/bin/tini", "--", "/bin/hanzo-runner-init"]

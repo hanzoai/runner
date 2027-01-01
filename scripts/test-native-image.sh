@@ -24,7 +24,7 @@ test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.5
 sh "$(dirname "$0")/test-vm-tools.sh"
 sh "$(dirname "$0")/test-postgres.sh"
 sh "$(dirname "$0")/test-desktop.sh"
-sh "$(dirname "$0")/test-cxx.sh"
+sh "$(dirname "$0")/test-loader.sh"
 case "$(uname -m):$(GOTOOLCHAIN=local go env GOHOSTARCH)" in
   x86_64:amd64) host=x86_64-unknown-linux-gnu ;;
   aarch64:arm64) host=aarch64-unknown-linux-gnu ;;

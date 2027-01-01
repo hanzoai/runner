@@ -11,8 +11,16 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
   store closure (`flake.nix` / `flake.lock`, identical `nixos-25.05` revision as
   `hanzoai/os/sandbox/default.nix`) plus first-party local source compilation of
   `runner` (`main.go` + `internal/`, linked with `github.com/hanzoai/act`
-  zero-Docker native VM `:host` executor) and `hanzoai/cli` (`hanzo`). Zero
-  vendored directories and zero unverified binary downloads.
+  zero-Docker native VM `:host` executor), plus the released `hanzoai/cli`
+  (`hanzo`) and Bun 1.3.9, each pinned by SHA-256. Zero vendored directories and zero unverified
+  binary downloads.
+- **Nothing to download at job start**: Go 1.27.5 and Node 22 are in the tool
+  cache `setup-go` and `setup-node` read, and the actions of `scripts/actions.txt`
+  are in the action cache, which a single-use runner uses without asking their
+  origin. Bun 1.3.9, Rust, Cargo, CMake and Ninja are on `PATH`.
+- **Outages**: registration, declaration, the claim and the reports are made
+  again for about twelve minutes while the issuer or Hanzo Factory does not
+  answer or answers with a server fault. A refusal is final at once.
 - **Pure-PQ ZAP & Native `.zt` Only**:
   - Build steps mount `scripts/gitconfig` read-only. Git reads the existing
     build secret on demand for the two Hanzo origins without logging it or
@@ -43,7 +51,9 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
     `rustc --print target-libdir --target "$target"` for libstd before
     attempting to install a target. The runner does not require rustup.
   - The pinned image provides CMake, Perl and libclang for Rust native dependencies.
-  - `LD_LIBRARY_PATH=/lib/cxx` holds the C++ runtime alone, for programs a job downloads (Node).
+  - `LD_LIBRARY_PATH=/lib/loader` holds libstdc++, libgcc_s, libatomic and zlib
+    alone, for programs a job downloads (Node, a `rustup` toolchain). The image
+    has no `sudo`: a job runs without privileges.
     CMake inherits Cargo's job limit unless the job supplies a tighter limit.
   - Node tests use the locked `mke2fs` and its config, `systemctl`, `nft` and
     `unshare` clients. Both image paths check them offline as the job user.
