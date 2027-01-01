@@ -304,6 +304,9 @@ func (r *Runner) run(ctx context.Context, task *factory.Task, reporter *report.R
 		Vars:                  index(task.Vars),
 		ValidVolumes:          r.cfg.Container.ValidVolumes,
 		InsecureSkipTLS:       r.cfg.Runner.Insecure,
+		// A single-use runner's action cache is what its image came with and what
+		// this job clones, so a cached action is used without asking its origin.
+		ActionOfflineMode: r.ephemeral.Load(),
 	}
 
 	rr, err := runner.New(runnerConfig)
