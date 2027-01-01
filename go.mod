@@ -14,6 +14,7 @@ require (
 	golang.org/x/sys v0.47.0
 	golang.org/x/term v0.45.0
 	hanzo.ai/git/modules/actions/runner v1.0.0
+	zap-proto.io/fiber/v3 v3.4.2
 	zap-proto.io/http v0.3.13
 	zap-proto.io/zip v1.37.51
 )
@@ -91,7 +92,6 @@ require (
 	lux.network/mdns v0.2.2 // indirect
 	lux.network/metric v1.11.5 // indirect
 	lux.network/zap v1.2.13 // indirect
-	zap-proto.io/fiber/v3 v3.4.2 // indirect
 	zap-proto.io/go v1.9.5 // indirect
 	zap-proto.io/mcp v1.0.7 // indirect
 )

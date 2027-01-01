@@ -13,10 +13,10 @@ import (
 // HostClient still performs TLS and certificate verification after dialing.
 // In particular, never replay a registration after a lost reply.
 func dialDuringFailover(addr string, timeout time.Duration) (net.Conn, error) {
-	return connectForge(addr, timeout, fasthttp.DialTimeout, time.Sleep)
+	return connectFactory(addr, timeout, fasthttp.DialTimeout, time.Sleep)
 }
 
-func connectForge(addr string, timeout time.Duration, dial fasthttp.DialFuncWithTimeout, sleep func(time.Duration)) (net.Conn, error) {
+func connectFactory(addr string, timeout time.Duration, dial fasthttp.DialFuncWithTimeout, sleep func(time.Duration)) (net.Conn, error) {
 	if timeout <= 0 || timeout > 10*time.Second {
 		timeout = 10 * time.Second
 	}

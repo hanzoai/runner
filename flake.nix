@@ -13,27 +13,15 @@
       version = lib.removeSuffix "\n" (builtins.readFile ./runner.version);
     in
     {
-      # Offline per-architecture candidate only. Release custody stays with Factory.
-      lib.nativeRunner = { system, inputs }:
-        assert builtins.elem system systems;
-        assert self ? rev && inputs.runnerRevision == self.rev;
-        import ./scripts/native-runner.nix {
-          inherit inputs version;
-          pkgs = import nixpkgs { inherit system; };
-          runnerEnv = self.packages.${system}.runnerEnv;
-        };
-
       packages = forLinux (system: pkgs:
         let
-          inherit (pkgs) buildEnv dockerTools runCommand writeTextDir;
+          inherit (pkgs) buildEnv runCommand writeTextDir;
 
           user = "sandbox";
           uid = "1000";
           gid = "1000";
           runnerCompatUid = "1001";
           home = "/home/${user}";
-          work = "/work";
-          dataDir = "/data";
           rust = pkgs.callPackage ./scripts/rust-toolchain.nix { };
 
           runnerPackages = (with pkgs; [
@@ -66,7 +54,11 @@
             go
             gcc
             gnumake
+            bison
+            flex
+            zlib.dev
             cmake
+            ninja
             perl
             (lib.lowPrio clang)
             (lib.getLib llvmPackages.libclang)
@@ -83,7 +75,6 @@
           ++ lib.optional (pkgs ? yq-go) pkgs.yq-go
           ++ lib.optional (pkgs ? pnpm) pkgs.pnpm
           ++ lib.optional (pkgs ? yarn) pkgs.yarn
-          ++ lib.optional (pkgs ? bun) pkgs.bun
 
           ++ lib.optional (pkgs ? lld) pkgs.lld
           ++ lib.optional (pkgs ? openssl) pkgs.openssl
@@ -218,12 +209,33 @@ EOF
             PKG_CONFIG_PATH="$out/lib/pkgconfig" bash ${./scripts/test-desktop.sh}
           '';
 
+          # Programs a job downloads, Node and rustc among them, name these libraries
+          # and carry no path to them. Only these are on the search path, and they are
+          # the builds the image's own programs link.
+          loader = runCommand "hanzo-runner-loader" { } ''
+            mkdir -p "$out/lib/loader"
+            for lib in ${lib.getLib pkgs.stdenv.cc.cc}/lib/{libstdc++.so.6,libgcc_s.so.1,libatomic.so.1} \
+              ${lib.getLib pkgs.zlib}/lib/libz.so.1; do
+              ln -s "$(readlink -e "$lib")" "$out/lib/loader/''${lib##*/}"
+            done
+          '';
+
+          # What cc finds with no flags, on CPATH and LIBRARY_PATH. It stands apart
+          # because /include must not come before the compiler's own headers.
+          devel = runCommand "hanzo-runner-devel" { } ''
+            mkdir -p "$out/lib/devel/include" "$out/lib/devel/lib"
+            ln -s ${lib.getDev pkgs.zlib}/include/{zlib.h,zconf.h} "$out/lib/devel/include/"
+            ln -s ${lib.getLib pkgs.zlib}/lib/libz.so "$out/lib/devel/lib/"
+          '';
+
           runnerEnv = buildEnv {
             name = "hanzo-os-runner-env-${version}";
             paths = runnerPackages ++ [
               vmTools
               postgresTest
               desktop
+              loader
+              devel
               hanzoRunnerInit
               passwd
               group
@@ -243,64 +255,13 @@ EOF
               test -r "$out/lib/libclang.so"
               sh ${./scripts/test-vm-tools.sh} "$out"
               PATH="$out/bin:$PATH" sh ${./scripts/test-postgres.sh} "$out"
+              LD_LIBRARY_PATH="$out/lib/loader" PATH="$out/bin:$PATH" sh ${./scripts/test-loader.sh}
               PATH="$out/bin:$PATH" sh ${./scripts/test-rust.sh} ${rust.version} ${lib.concatStringsSep " " rust.targets}
             '';
-          };
-
-          runnerImage = dockerTools.buildLayeredImage {
-            name = "oci.hanzo.ai/hanzoai/runner";
-            tag = version;
-            created = "1970-01-01T00:00:01Z";
-            maxLayers = 64;
-            contents = runnerEnv;
-            extraCommands = ''
-              mkdir -p work data tmp var/tmp run/hanzo-broker etc/hanzo/pq-zap-tls \
-                ${lib.removePrefix "/" home}/.local/bin \
-                ${lib.removePrefix "/" home}/.cache \
-                ${lib.removePrefix "/" home}/.config
-              chmod 1777 tmp var/tmp work data run/hanzo-broker
-              chmod 0777 ${lib.removePrefix "/" home} \
-                ${lib.removePrefix "/" home}/.local \
-                ${lib.removePrefix "/" home}/.local/bin \
-                ${lib.removePrefix "/" home}/.cache \
-                ${lib.removePrefix "/" home}/.config
-            '';
-            config = {
-              Entrypoint = [ "${pkgs.tini}/bin/tini" "--" "/bin/hanzo-runner-init" ];
-              Cmd = [ "sleep" "infinity" ];
-              WorkingDir = work;
-              User = "${uid}:${gid}";
-              Env = [
-                "PATH=${home}/.local/bin:/usr/local/go/bin:/usr/local/bin:/bin"
-                "GOTOOLCHAIN=auto"
-                "PKG_CONFIG_PATH=/lib/pkgconfig:/share/pkgconfig"
-                "GOFLAGS=-p=2"
-                "CARGO_BUILD_JOBS=2"
-                "CMAKE_BUILD_PARALLEL_LEVEL=2"
-                "LIBCLANG_PATH=/lib"
-                "HOME=${home}"
-                "HANZO_WORK_DIR=${work}"
-                "HANZO_DATA_DIR=${dataDir}"
-                "HANZO_VM_RUNTIME=hanzo-vm"
-                "HANZO_OCI_REGISTRY=https://oci.zt"
-                "HANZO_PQ_CA_CERT=/etc/hanzo/pq-zap-tls/ca.crt"
-                "LANG=C.UTF-8"
-                "LC_ALL=C.UTF-8"
-                "TZ=UTC"
-                "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt"
-                "SSL_CERT_DIR=/etc/ssl/certs:/etc/hanzo/pq-zap-tls"
-                "GIT_SSL_CAINFO=/etc/ssl/certs/ca-bundle.crt"
-                "PIP_DISABLE_PIP_VERSION_CHECK=1"
-                "NPM_CONFIG_FUND=false"
-              ];
-            };
           };
         in
         {
           inherit runnerEnv rust vmTools postgresTest;
-          runner = runnerImage;
-          hanzo-os-runner = runnerImage;
-          default = runnerImage;
         }
       );
     };

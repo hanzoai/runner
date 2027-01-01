@@ -85,7 +85,7 @@ func isTruthyEnv(key string) bool {
 func runBroker(ctx context.Context, args *brokerArgs) func(*cobra.Command, []string) error {
 	return func(*cobra.Command, []string) error {
 		instanceURL := resolveInstanceURLFromEnv()
-		if _, err := client.ValidateForgeURL(instanceURL); err != nil {
+		if _, err := client.ValidateURL(instanceURL); err != nil {
 			return fmt.Errorf("RUNNER_INSTANCE_URL: %w", err)
 		}
 		listenAddr, sockMode, err := validateBrokerListenAddr(os.Getenv("HANZO_RUNNER_BROKER_ADDR"), os.Getenv("HANZO_RUNNER_BROKER_MODE"))

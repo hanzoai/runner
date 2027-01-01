@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hanzoai/runner/internal/pkg/client"
@@ -44,7 +45,12 @@ func TestPreEnrollmentOnlyTransientIAMCanRetry(t *testing.T) {
 	}{
 		{"timeout", fmt.Errorf("discover: %w", context.DeadlineExceeded), 9, false, 503},
 		{"dial", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, 9, false, 503},
-		{"refusal", errors.New("403 Forbidden"), 9, false, 502},
+		{"replica that predates the credential", fmt.Errorf("sign in: %w", &client.Refusal{Code: 400, Status: "400 Bad Request"}), 9, false, 503},
+		{"gateway", fmt.Errorf("discover: %w", &client.Refusal{Code: 504, Status: "504 Gateway Timeout"}), 9, false, 503},
+		{"server fault", &client.Refusal{Code: 500, Status: "500 Internal Server Error"}, 9, false, 503},
+		{"throttled", &client.Refusal{Code: 429, Status: "429 Too Many Requests"}, 9, false, 503},
+		{"refusal", &client.Refusal{Code: 403, Status: "403 Forbidden"}, 9, false, 502},
+		{"host refusal", &client.Refusal{Code: 400, Status: "400 Bad Request"}, 0, false, 502},
 		{"invalid", errors.New("wrong issuer"), 9, false, 502},
 		{"timeout text", errors.New("context deadline exceeded"), 9, false, 502},
 		{"host", context.DeadlineExceeded, 0, false, 502},
@@ -64,8 +70,47 @@ func TestPreEnrollmentOnlyTransientIAMCanRetry(t *testing.T) {
 	}
 }
 
+type noToken struct{ err error }
+
+func (n noToken) Token(context.Context) (string, error) { return "", n.err }
+
+func TestAnIAMRefusalIsPassedOnAfterTheRollover(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &Broker{job: 9, tokens: noToken{&client.Refusal{Code: 400, Status: "400 Bad Request"}}}
+		for _, want := range []int{503, 503, 502} {
+			_, err := b.register(t.Context(), &factory.RegisterIn{Name: "pod"})
+			require.Equal(t, want, httpStatusOf(err))
+			if want == 502 {
+				require.ErrorContains(t, err, "400 Bad Request")
+			}
+			time.Sleep(rollover / 2)
+		}
+	})
+}
+
+// After registration a token IAM did not grant sends nothing on: 503 asks again, and
+// a refusal that is not temporary is final.
+func TestAFailedTokenAfterRegistrationSaysWhetherToAskAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"unreached", context.DeadlineExceeded, 503},
+		{"server fault", &client.Refusal{Code: 500, Status: "500 Internal Server Error"}, 503},
+		{"rollover", &client.Refusal{Code: 400, Status: "400 Bad Request"}, 503},
+		{"refusal", &client.Refusal{Code: 403, Status: "403 Forbidden"}, 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &Broker{job: 9, uuid: "handle-1", tokens: noToken{tc.err}}
+			_, err := b.authorize(t.Context(), "handle-1")
+			require.Equal(t, tc.want, httpStatusOf(err))
+		})
+	}
+}
+
 // Run both hops over private Unix sockets. The first IAM deadline has
-// to traverse the binary protocol and reach Forge's existing bounded retry.
+// to traverse the binary protocol and reach Factory's existing bounded retry.
 func TestPreEnrollmentTimeoutRegistersOnce(t *testing.T) {
 	var calls atomic.Int32
 	app := zip.New(zip.Config{DisableStartupMessage: true})
@@ -91,7 +136,7 @@ func TestPreEnrollmentTimeoutRegistersOnce(t *testing.T) {
 	require.EqualValues(t, 1, calls.Load())
 }
 
-func registrationClient(t *testing.T, b *Broker) *client.Forge {
+func registrationClient(t *testing.T, b *Broker) *client.Factory {
 	t.Helper()
 	b.app = b.buildApp()
 	t.Setenv("HANZO_RUNNER_BROKER", serveBroker(t, b, "zap+unix"))

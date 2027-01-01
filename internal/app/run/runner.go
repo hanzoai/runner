@@ -87,9 +87,9 @@ func NewRunner(cfg *config.Config, reg *config.Registration, cli client.Client) 
 	// ACTIONS_RESULTS_URL is the v4 protocol's, and only its origin survives:
 	// @actions/artifact v2 reduces the value to a scheme and host and appends its
 	// own "twirp/…" path, so there is nothing to place here.
-	forgeURL := strings.TrimSuffix(cli.Address(), "/")
-	envs["ACTIONS_RUNTIME_URL"] = forgeURL + "/v1/artifact/"
-	envs["ACTIONS_RESULTS_URL"] = forgeURL
+	factoryURL := strings.TrimSuffix(cli.Address(), "/")
+	envs["ACTIONS_RUNTIME_URL"] = factoryURL + "/v1/artifact/"
+	envs["ACTIONS_RESULTS_URL"] = factoryURL
 
 	// Set specific environments to distinguish between Hanzo Git and GitHub
 	envs["GIT_ACTIONS"] = "true"
@@ -304,6 +304,9 @@ func (r *Runner) run(ctx context.Context, task *factory.Task, reporter *report.R
 		Vars:                  index(task.Vars),
 		ValidVolumes:          r.cfg.Container.ValidVolumes,
 		InsecureSkipTLS:       r.cfg.Runner.Insecure,
+		// A single-use runner's action cache is what its image came with and what
+		// this job clones, so a cached action is used without asking its origin.
+		ActionOfflineMode: r.ephemeral.Load(),
 	}
 
 	rr, err := runner.New(runnerConfig)
