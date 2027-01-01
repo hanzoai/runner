@@ -185,7 +185,11 @@ func (a *Account) endpoint(ctx context.Context) (string, error) {
 			Token  string `json:"token_endpoint"`
 		}
 		if err := a.do(req, &found); err != nil {
-			lastErr = err
+			// An address that did not answer is worth asking again, whatever the
+			// other one refuses.
+			if lastErr == nil || !Transient(lastErr) {
+				lastErr = err
+			}
 			continue
 		}
 		if strings.TrimRight(found.Issuer, "/") != a.issuer || found.Token == "" {

@@ -411,17 +411,37 @@ func (r *Reporter) deliveryContext(final bool) (context.Context, context.CancelF
 	return context.WithTimeout(context.WithoutCancel(r.ctx), r.deliveryTimeout)
 }
 
+// ReportLog sends the buffered lines: one request's worth while the job runs,
+// all of them when last seals the log.
 func (r *Reporter) ReportLog(last bool) error {
 	r.clientM.Lock()
 	defer r.clientM.Unlock()
 
+	for {
+		more, err := r.sendLog(last)
+		if err != nil || !more {
+			return err
+		}
+		if !last {
+			r.notifyLog()
+			return nil
+		}
+	}
+}
+
+// sendLog sends one request of lines and reports whether lines are left that did
+// not fit it. The caller holds clientM.
+func (r *Reporter) sendLog(last bool) (bool, error) {
 	r.stateMu.RLock()
 	lines := r.logLines
 	r.stateMu.RUnlock()
 
 	if !last && len(lines) == 0 {
-		return nil
+		return false, nil
 	}
+	n := batch(lines)
+	more := n < len(lines)
+	lines = lines[:n]
 
 	start := time.Now()
 	ctx, cancel := r.deliveryContext(last)
@@ -430,21 +450,21 @@ func (r *Reporter) ReportLog(last bool) error {
 		Task:  r.state.ID,
 		Index: int64(r.logOffset),
 		Lines: lines,
-		Last:  last,
+		Last:  last && !more,
 	})
 	metrics.ReportLogDuration.Observe(time.Since(start).Seconds())
 	if err != nil {
 		metrics.ReportLogTotal.WithLabelValues(metrics.LabelResultError).Inc()
 		metrics.ClientErrors.WithLabelValues(metrics.LabelOpLog).Inc()
-		return err
+		return false, err
 	}
 	metrics.ReportLogTotal.WithLabelValues(metrics.LabelResultSuccess).Inc()
 
 	if out.Ack < int64(r.logOffset) {
-		return errors.New("submitted logs are lost")
+		return false, errors.New("submitted logs are lost")
 	}
 	if out.Ack > int64(r.logOffset)+int64(len(lines)) {
-		return errors.New("log acknowledgement exceeds submitted lines")
+		return false, errors.New("log acknowledgement exceeds submitted lines")
 	}
 	ack := int(out.Ack)
 
@@ -459,11 +479,13 @@ func (r *Reporter) ReportLog(last bool) error {
 		r.lastLogBufferRows = remaining
 	}
 
-	if last && ack < submitted {
-		return errors.New("not all logs are submitted")
+	// A request that sealed the log must have been taken whole, and one of several
+	// must have been taken in part, or sealing would never end.
+	if last && ack < submitted && (!more || ack == submitted-len(lines)) {
+		return false, errors.New("not all logs are submitted")
 	}
 
-	return nil
+	return more, nil
 }
 
 // ReportState only reports the job result if reportResult is true

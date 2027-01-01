@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -179,4 +180,55 @@ func TestFinalDeliveryRejectsAckPastEnd(t *testing.T) {
 	require.ErrorContains(t, r.ReportLog(true), "exceeds submitted")
 	require.Equal(t, 7, r.logOffset)
 	require.Len(t, r.logLines, 1)
+}
+
+// A report Factory failed to take is sent again: a job that ran for an hour is not
+// lost to one server fault.
+func TestFinalDeliveryRepeatsAServerFault(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var states int
+		r := stoppedReporter(t, finalSink{
+			seal: func(_ context.Context, in *factory.LogIn) (*factory.LogOut, error) {
+				return &factory.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
+			},
+			settle: func(_ context.Context, in *factory.StateIn) (*factory.StateOut, error) {
+				if states++; states == 1 {
+					return nil, &zip.HTTPError{Status: 500}
+				}
+				return &factory.StateOut{State: in.State}, nil
+			},
+		})
+		require.NoError(t, r.CloseEphemeral("done"))
+		require.Equal(t, 2, states)
+	})
+}
+
+// Lines that piled up go out in requests Factory takes, and only the last one seals.
+func TestSealSendsABacklogInParts(t *testing.T) {
+	var sizes []int
+	var seals []bool
+	r := stoppedReporter(t, finalSink{
+		seal: func(_ context.Context, in *factory.LogIn) (*factory.LogOut, error) {
+			sizes, seals = append(sizes, len(in.Lines)), append(seals, in.Last)
+			return &factory.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
+		},
+	})
+	line := factory.Line{Content: strings.Repeat("x", maxLogBytes/2)}
+	r.logLines = []factory.Line{line, line, line}
+	require.NoError(t, r.ReportLog(true))
+	require.Equal(t, []int{2, 1}, sizes)
+	require.Equal(t, []bool{false, true}, seals)
+	require.Equal(t, 10, r.logOffset)
+	require.Empty(t, r.logLines)
+}
+
+func TestSealStopsWhenNothingIsTaken(t *testing.T) {
+	r := stoppedReporter(t, finalSink{
+		seal: func(_ context.Context, in *factory.LogIn) (*factory.LogOut, error) {
+			return &factory.LogOut{Ack: in.Index}, nil
+		},
+	})
+	line := factory.Line{Content: strings.Repeat("x", maxLogBytes)}
+	r.logLines = []factory.Line{line, line}
+	require.ErrorContains(t, r.ReportLog(true), "not all logs are submitted")
 }

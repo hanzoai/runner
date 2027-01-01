@@ -37,9 +37,7 @@ type Factory struct {
 	uuid    string // the handle Hanzo Factory gave this runner; empty until it registers
 	tokens  Tokens // the owner's credential the runner runs with
 	conn    *zip.Conn
-	wire    *wire
-	patient *zip.Conn // for the claim and the first report, which a job starts by
-	slow    *wire     // patient's transport
+	patient *zip.Conn // for the calls a job starts by, which wait longer for their answer
 }
 
 var _ Client = (*Factory)(nil)
@@ -117,21 +115,21 @@ func New(address, uuid string, tokens Tokens, insecure bool, wait time.Duration)
 	if b := BrokerFromEnv(); b != "" {
 		via = b
 	}
-	conn, w, err := dial(via, insecure, wait)
+	conn, err := dial(via, insecure, wait)
 	if err != nil {
 		return nil, err
 	}
-	// A job starts by its claim and first report, so those wait at least the longest
-	// wait between tries for their answer.
+	// A job starts by its registration, declaration, claim and first report, so those
+	// wait at least the longest wait between tries for their answer.
 	long := wait
 	if long > 0 {
 		long = max(long, longest)
 	}
-	patient, slow, err := dial(via, insecure, long)
+	patient, err := dial(via, insecure, long)
 	if err != nil {
 		return nil, err
 	}
-	return &Factory{address: address, uuid: uuid, tokens: tokens, conn: conn, wire: w, patient: patient, slow: slow}, nil
+	return &Factory{address: address, uuid: uuid, tokens: tokens, conn: conn, patient: patient}, nil
 }
 
 // credential is what a call presents: the owner's bearer, and which of its runners is
@@ -171,46 +169,42 @@ var (
 // — a context deadline fails it before the first byte and never after — so
 // an upstream that accepts a connection and then says nothing would hold the poll
 // loop for as long as it liked.
-func dial(address string, insecure bool, wait time.Duration) (*zip.Conn, *wire, error) {
+func dial(address string, insecure bool, wait time.Duration) (*zip.Conn, error) {
 	sockPath, isUnix, err := ParseBrokerUnixSocket(address)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if isUnix {
 		dialMu.Lock()
 		defer dialMu.Unlock()
 
-		var w *wire
 		zip.RegisterTransport(scheme, zip.Transport{Dial: func(_ string) zip.Client {
 			zt := zhttp.Dial("unix", sockPath)
 			if wait > 0 {
 				zt.SetDialTimeout(wait)
 				zt.SetReadTimeout(wait)
 			}
-			w = &wire{zapClient: zt, failed: map[string]error{}}
-			return w
+			return zt
 		}})
-		conn, err := zip.Dial(scheme + "://unix")
-		return conn, w, err
+		return zip.Dial(scheme + "://unix")
 	}
 
 	u, err := ValidateURL(address)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	secure := u.Scheme == "https"
 	var tlsCfg *tls.Config
 	if secure {
 		tlsCfg, err = verify(u.Hostname(), insecure, pqTLSPath)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 
 	dialMu.Lock()
 	defer dialMu.Unlock()
 
-	var w *wire // zip.Dial dials the transport before it returns
 	zip.RegisterTransport(scheme, zip.Transport{Dial: func(addr string) zip.Client {
 		if u.Scheme == "zap" {
 			zt := zhttp.Dial("tcp", addr)
@@ -218,82 +212,36 @@ func dial(address string, insecure bool, wait time.Duration) (*zip.Conn, *wire, 
 				zt.SetDialTimeout(wait)
 				zt.SetReadTimeout(wait)
 			}
-			w = &wire{zapClient: zt, failed: map[string]error{}}
-			return w
+			return zt
 		}
-		w = &wire{HostClient: &fasthttp.HostClient{
+		return &wire{&fasthttp.HostClient{
 			Addr:                   port(addr, secure),
 			IsTLS:                  secure,
 			TLSConfig:              tlsCfg,
 			DisablePathNormalizing: true,
 			ReadTimeout:            wait,
 			WriteTimeout:           wait,
-		}, failed: map[string]error{}}
-		return w
+		}}
 	}})
 	// Host only: the op plane answers at the root of Hanzo Factory, and a dialer
 	// cannot use a path.
-	conn, err := zip.Dial(scheme + "://" + u.Host)
-	return conn, w, err
+	return zip.Dial(scheme + "://" + u.Host)
 }
 
-// wire is the transport client Hanzo Factory (or broker) is reached over. It states
-// the request's scheme as the client's own when speaking over HTTP/HTTPS: zip
-// addresses a call by host and path and leaves the URI's scheme at fasthttp's default,
-// http, and a HostClient with IsTLS refuses a request whose scheme says otherwise
-// ("can't follow redirects to a different protocol") before it dials, so an https
-// Factory endpoint was unreachable. And it keeps each op's last transport error as the transport gave it:
-// zip.Call reports one as text, and whether a call left this host (unsent) is read
-// from the error's type.
-type wire struct {
-	*fasthttp.HostClient
-	zapClient *zhttp.Transport
-	mu        sync.Mutex
-	failed    map[string]error // by the op's path; nil once a call reached Hanzo Factory
-}
+// wire is the HTTP client Hanzo Factory (or broker) is reached over. It states the
+// request's scheme as the client's own: zip addresses a call by host and path and leaves
+// the URI's scheme at fasthttp's default, http, and a HostClient with IsTLS refuses a
+// request whose scheme says otherwise ("can't follow redirects to a different protocol")
+// before it dials.
+type wire struct{ *fasthttp.HostClient }
 
 func (c *wire) Do(req *fasthttp.Request, resp *fasthttp.Response) error {
-	var err error
-	if c.zapClient != nil {
-		err = c.zapClient.Do(req, resp)
+	if c.IsTLS {
+		req.URI().SetScheme("https")
 	} else {
-		if c.IsTLS {
-			req.URI().SetScheme("https")
-		} else {
-			req.URI().SetScheme("http")
-		}
-		err = c.HostClient.Do(req, resp)
+		req.URI().SetScheme("http")
 	}
-	c.mu.Lock()
-	c.failed[string(req.URI().Path())] = err
-	c.mu.Unlock()
-	return err
-}
-
-// last is the transport error of op's last call, nil when it reached Hanzo Factory.
-func (c *wire) last(op string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.failed[zip.CallPath+op]
-}
-
-// unsent reports whether err, a call's transport error, came before the request
-// left this host: Factory's name did not resolve, or no connection to it was
-// made. Hanzo Factory saw nothing of such a call. A failure once the request was
-// written — a reply that did not come in time, a connection closed or reset
-// before the answer — is not unsent: Factory may have acted on it.
-func unsent(err error) bool {
-	var dns *net.DNSError
-	var op *net.OpError
-	switch {
-	case err == nil:
-		return false
-	case errors.As(err, &dns):
-		return true
-	case errors.As(err, &op):
-		return op.Op == "dial"
-	}
-	return errors.Is(err, fasthttp.ErrDialTimeout)
+	return c.HostClient.Do(req, resp)
 }
 
 // port defaults the port a URL usually omits and a dialer never can.
@@ -386,100 +334,64 @@ func isInternalHost(host string) bool {
 	return false
 }
 
-// claim asks for work and report says how a task stands. Both may be repeated once sent:
-// Factory answers a pod's runner that asks again with the task it already holds, and a
-// settled report stays as it is.
-const (
-	claim  = "post_runner_task"
-	report = "post_runner_state"
-)
-
-// tries is how many times a repeatable call is sent, step how much longer
-// each wait between is than the last, and longest the most one wait lasts: 2, 4, ... 20,
-// 20, ... s, about four minutes in all, which outlasts a Factory restart.
-const (
-	tries   = 17
-	step    = 2 * time.Second
-	longest = 20 * time.Second
-)
-
-// call sends op, and sends it again while Factory never took it: the request did not leave
-// this host (unsent), or the edge answered 503 for want of a Factory to hand it to. The
-// claim and the first report are also sent again when the answer was lost: a 502, which is also how zip reports a
-// connection that failed after the request was sent, or a 504. Any other answer or failure
-// is returned at once. dropped reports that an answer was lost on the way.
-func call[In, Out any](ctx context.Context, f *Factory, op string, in *In) (out *Out, dropped bool, err error) {
-	conn, wired := f.conn, f.wire
-	if op == claim || op == report {
-		conn, wired = f.patient, f.slow
+// ready makes one of the calls a job starts by, and makes it again through an outage.
+// Each may be repeated: Hanzo Factory gives a pod's runner that registers again for the
+// same job, under the same name and credential, before a task was handed out, the same
+// runner; a declaration says the same thing twice; a runner that asks again for its task
+// is given the one it holds; and a report Factory already took stays as it is. lost
+// reports that a try failed in a way that may have reached Factory.
+func ready[In, Out any](ctx context.Context, f *Factory, op string, in *In, cred *factory.Credential) (out *Out, lost bool, err error) {
+	again := Transient
+	if _, brokered := f.tokens.(Brokered); brokered && op == "post_runner_register" {
+		// A broker sends a registration on once. Only its 503 says it has sent nothing.
+		again = func(err error) bool {
+			var fault *zip.HTTPError
+			return errors.As(err, &fault) && fault.Status == fasthttp.StatusServiceUnavailable
+		}
 	}
-	for try := 1; ; try++ {
-		out, err = take(zip.Call[In, Out](ctx, conn, op, in))
+	err = Retry(ctx, op, again, func() error {
+		held, err := f.credential(ctx)
+		if err != nil {
+			return err
+		}
+		*cred = held
+		out, err = take(zip.Call[In, Out](ctx, f.patient, op, in))
 		var fault *zip.HTTPError
-		status := 0
-		if errors.As(err, &fault) {
-			status = fault.Status
+		if errors.As(err, &fault) && fault.Status != fasthttp.StatusServiceUnavailable && Transient(err) {
+			lost = true
 		}
-		away := status == fasthttp.StatusServiceUnavailable || unsent(wired.last(op))
-		lost := (op == claim || op == report) && (status == fasthttp.StatusBadGateway || status == fasthttp.StatusGatewayTimeout)
-		dropped = dropped || lost && !away
-		if err == nil || try == tries || !away && !lost {
-			return out, dropped, err
-		}
-		wait := min(time.Duration(try)*step, longest)
-		log.WithError(err).Warnf("%s: no answer from Hanzo Factory (try %d of %d); again in %s", op, try, tries, wait)
-		select {
-		case <-ctx.Done():
-			return nil, dropped, err
-		case <-time.After(wait):
-		}
-	}
+		return err
+	})
+	return out, lost, err
 }
 
 func (f *Factory) Register(ctx context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
-	cred, err := f.credential(ctx)
-	if err != nil {
-		return nil, err
-	}
-	in.Credential = cred
-	out, _, err := call[factory.RegisterIn, factory.RegisterOut](ctx, f, "post_runner_register", in)
+	out, _, err := ready[factory.RegisterIn, factory.RegisterOut](ctx, f, "post_runner_register", in, &in.Credential)
 	return out, err
 }
 
 func (f *Factory) Declare(ctx context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
-	cred, err := f.credential(ctx)
-	if err != nil {
-		return nil, err
-	}
-	in.Credential = cred
-	out, _, err := call[factory.DeclareIn, factory.DeclareOut](ctx, f, "post_runner_declare", in)
+	out, _, err := ready[factory.DeclareIn, factory.DeclareOut](ctx, f, "post_runner_declare", in, &in.Credential)
 	return out, err
 }
 
+// Task claims work, and hands it out only once Factory has taken its first report.
 func (f *Factory) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
-	cred, err := f.credential(ctx)
-	if err != nil {
-		return nil, err
-	}
-	in.Credential = cred
-	out, dropped, err := call[factory.TaskIn, factory.TaskOut](ctx, f, claim, in)
+	out, lost, err := ready[factory.TaskIn, factory.TaskOut](ctx, f, "post_runner_task", in, &in.Credential)
 	if err != nil {
 		return nil, err
 	}
 	if out == nil || out.Task == nil {
 		// The lost answer may have carried the job, so this is not "no work".
-		if dropped {
-			return nil, errors.New("an answer to the claim was lost and no task came after it")
+		if lost {
+			return nil, errors.New("a claim went unanswered and no task came after it")
 		}
 		return out, nil
 	}
 	// Factory hands a task out again until a report of it arrives, so the task is given to
 	// the caller, and anything of it runs, only once Factory has taken the first one.
-	if cred, err = f.credential(ctx); err != nil {
-		return nil, err
-	}
-	first := &factory.StateIn{Credential: cred, State: factory.State{ID: out.Task.ID}}
-	held, _, err := call[factory.StateIn, factory.StateOut](ctx, f, report, first)
+	first := &factory.StateIn{State: factory.State{ID: out.Task.ID}}
+	held, _, err := ready[factory.StateIn, factory.StateOut](ctx, f, "post_runner_state", first, &first.Credential)
 	if err != nil {
 		return nil, fmt.Errorf("first report of task %d: %w", out.Task.ID, err)
 	}
@@ -489,23 +401,22 @@ func (f *Factory) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOu
 	// The task ended before it began: none of it runs. Reporting it cancelled settles one
 	// that is still cancelling.
 	log.Infof("task %d is %s before its first step; not run", out.Task.ID, held.State.Result)
-	if cred, err = f.credential(ctx); err != nil {
-		return nil, err
-	}
-	last := &factory.StateIn{Credential: cred, State: factory.State{ID: out.Task.ID, Result: factory.Cancelled, Stopped: time.Now().UnixNano()}}
-	if _, _, err := call[factory.StateIn, factory.StateOut](ctx, f, report, last); err != nil {
+	last := &factory.StateIn{State: factory.State{ID: out.Task.ID, Result: factory.Cancelled, Stopped: time.Now().UnixNano()}}
+	if _, _, err := ready[factory.StateIn, factory.StateOut](ctx, f, "post_runner_state", last, &last.Credential); err != nil {
 		return nil, fmt.Errorf("report task %d cancelled: %w", out.Task.ID, err)
 	}
 	return &factory.TaskOut{Queue: out.Queue}, nil
 }
 
+// State and Log are sent once: the reporter, which holds what they carry, says when to
+// send it again.
 func (f *Factory) State(ctx context.Context, in *factory.StateIn) (*factory.StateOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err
 	}
 	in.Credential = cred
-	return take(zip.Call[factory.StateIn, factory.StateOut](ctx, f.conn, report, in))
+	return take(zip.Call[factory.StateIn, factory.StateOut](ctx, f.conn, "post_runner_state", in))
 }
 
 func (f *Factory) Log(ctx context.Context, in *factory.LogIn) (*factory.LogOut, error) {
