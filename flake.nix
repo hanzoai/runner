@@ -179,6 +179,8 @@ EOF
             ln -s ${lib.getBin pkgs.systemd}/bin/systemctl "$out/bin/systemctl"
             ln -s ${lib.getBin pkgs.nftables}/bin/nft "$out/bin/nft"
             ln -s ${lib.getBin pkgs.util-linux}/bin/unshare "$out/bin/unshare"
+            ln -s ${lib.getBin pkgs.util-linux}/bin/flock "$out/bin/flock"
+            ln -s ${lib.getBin pkgs.util-linux}/bin/setpriv "$out/bin/setpriv"
             sh ${./scripts/test-vm-tools.sh} "$out"
           '';
 
@@ -210,13 +212,41 @@ EOF
             PKG_CONFIG_PATH="$out/lib/pkgconfig" bash ${./scripts/test-desktop.sh}
           '';
 
-          # Programs a job downloads, Node and rustc among them, name these libraries
-          # and carry no path to them. Only these are on the search path, and they are
-          # the builds the image's own programs link.
+          # Match downloaded toolchains and Playwright's headless Chromium by
+          # SONAME. Never add entire package directories to LD_LIBRARY_PATH.
+          fonts = pkgs.makeFontsConf {
+            fontDirectories = [ ]; # The pinned template includes DejaVu Sans.
+            impureFontDirectories = [ ];
+            includes = [ ];
+          };
           loader = runCommand "hanzo-runner-loader" { } ''
-            mkdir -p "$out/lib/loader"
+            mkdir -p "$out/lib/loader" "$out/bin" "$out/etc/fonts"
+            ln -s ${lib.getBin pkgs.glibc}/bin/ldd "$out/bin/ldd"
+            ln -s ${fonts} "$out/etc/fonts/fonts.conf"
             for lib in ${lib.getLib pkgs.stdenv.cc.cc}/lib/{libstdc++.so.6,libgcc_s.so.1,libatomic.so.1} \
-              ${lib.getLib pkgs.zlib}/lib/libz.so.1; do
+              ${lib.getLib pkgs.zlib}/lib/libz.so.1 \
+              ${lib.getLib pkgs.alsa-lib}/lib/libasound.so.2 \
+              ${lib.getLib pkgs.at-spi2-core}/lib/{libatk-1.0.so.0,libatk-bridge-2.0.so.0,libatspi.so.0} \
+              ${lib.getLib pkgs.cairo}/lib/libcairo.so.2 \
+              ${lib.getLib pkgs.cups}/lib/libcups.so.2 \
+              ${lib.getLib pkgs.dbus}/lib/libdbus-1.so.3 \
+              ${lib.getLib pkgs.expat}/lib/libexpat.so.1 \
+              ${lib.getLib pkgs.fontconfig}/lib/libfontconfig.so.1 \
+              ${lib.getLib pkgs.glib}/lib/{libgio-2.0.so.0,libglib-2.0.so.0,libgobject-2.0.so.0} \
+              ${lib.getLib pkgs.libdrm}/lib/libdrm.so.2 \
+              ${lib.getLib pkgs.libgbm}/lib/libgbm.so.1 \
+              ${lib.getLib pkgs.libxkbcommon}/lib/libxkbcommon.so.0 \
+              ${lib.getLib pkgs.nspr}/lib/libnspr4.so \
+              ${lib.getLib pkgs.nss}/lib/{libnss3.so,libnssutil3.so,libsmime3.so} \
+              ${lib.getLib pkgs.pango}/lib/libpango-1.0.so.0 \
+              ${lib.getLib pkgs.udev}/lib/libudev.so.1 \
+              ${lib.getLib pkgs.xorg.libX11}/lib/libX11.so.6 \
+              ${lib.getLib pkgs.xorg.libXcomposite}/lib/libXcomposite.so.1 \
+              ${lib.getLib pkgs.xorg.libXdamage}/lib/libXdamage.so.1 \
+              ${lib.getLib pkgs.xorg.libXext}/lib/libXext.so.6 \
+              ${lib.getLib pkgs.xorg.libXfixes}/lib/libXfixes.so.3 \
+              ${lib.getLib pkgs.xorg.libXrandr}/lib/libXrandr.so.2 \
+              ${lib.getLib pkgs.xorg.libxcb}/lib/libxcb.so.1; do
               ln -s "$(readlink -e "$lib")" "$out/lib/loader/''${lib##*/}"
             done
           '';
@@ -268,6 +298,8 @@ EOF
         in
         {
           inherit runnerEnv rust vmTools postgresTest;
+          # Test the original ELF and its loader, not the Nix-patched browser.
+          chromiumTest = pkgs.playwright-driver.components.chromium-headless-shell.src;
         }
       );
     };

@@ -75,9 +75,10 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
     `github.com/hanzoai/act` (`common/git`, `runner/action_cache.go`), out of reach.
   - The Dockerfile builds the CLI and SPA from pinned commits.
   - The pinned image provides CMake, Perl and libclang for Rust native dependencies.
-  - `LD_LIBRARY_PATH=/lib/loader` holds libstdc++, libgcc_s, libatomic and zlib
-    alone, for programs a job downloads (Node, a `rustup` toolchain). The image
-    has no `sudo`: a job runs without privileges.
+  - `/lib/loader` exposes the shared libraries downloaded toolchains and
+    Playwright Chromium need. The offline image check mounts Playwright's
+    pinned headless shell and renders a page as uid 1000. Each project keeps
+    its own browser version. The image includes no browser or `sudo`.
     CMake inherits Cargo's job limit unless the job supplies a tighter limit.
   - Node tests use the locked `mke2fs` and its config, `systemctl`, `nft` and
     `unshare` clients. The image build checks them offline as the job user.
