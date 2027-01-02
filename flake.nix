@@ -179,6 +179,8 @@ EOF
             ln -s ${lib.getBin pkgs.systemd}/bin/systemctl "$out/bin/systemctl"
             ln -s ${lib.getBin pkgs.nftables}/bin/nft "$out/bin/nft"
             ln -s ${lib.getBin pkgs.util-linux}/bin/unshare "$out/bin/unshare"
+            ln -s ${lib.getBin pkgs.util-linux}/bin/flock "$out/bin/flock"
+            ln -s ${lib.getBin pkgs.util-linux}/bin/setpriv "$out/bin/setpriv"
             sh ${./scripts/test-vm-tools.sh} "$out"
           '';
 
