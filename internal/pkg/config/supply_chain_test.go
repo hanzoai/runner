@@ -72,7 +72,13 @@ func TestSovereignSupplyChainInvariants(t *testing.T) {
 	legacyName := "git" + "-runner"
 
 	// Zero Kubernetes .svc DNS strings and zero legacy git-runner strings anywhere in source files.
-	err = filepath.WalkDir(repoRoot, func(path string, d fs.DirEntry, walkErr error) error {
+	// Factory may place a symlink at the checkout path. Open the directory
+	// once and walk from inside it, keeping file reads under that root.
+	root, err := os.OpenRoot(repoRoot)
+	require.NoError(t, err)
+	defer root.Close()
+	var sawMain bool
+	err = fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -86,9 +92,12 @@ func TestSovereignSupplyChainInvariants(t *testing.T) {
 		if base == "supply_chain_test.go" || base == "test-runner.sh" {
 			return nil
 		}
-		data, rerr := os.ReadFile(path)
+		data, rerr := root.ReadFile(path)
 		if rerr != nil {
 			return rerr
+		}
+		if path == "main.go" {
+			sawMain = true
 		}
 		content := string(data)
 		for _, banned := range []string{".svc.cluster.local", ".hanzo.svc", ".svc:", ".svc\"", legacyName} {
@@ -100,4 +109,5 @@ func TestSovereignSupplyChainInvariants(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
+	require.True(t, sawMain, "the source check must reach the runner entry point")
 }
