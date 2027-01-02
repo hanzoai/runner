@@ -15,7 +15,7 @@
 
 FROM golang:1.27.5-bookworm AS go-builder
 
-ARG SPA_REPO=https://github.com/hanzoai/spa.git
+ARG SPA_REPO=https://factory.hanzo.ai/hanzoai/spa.git
 ARG SPA_REF=00eef707a0ae46b0c03ecdfa53acaefcf382561e
 ARG SPA_VERSION=v1.4.13-4-g00eef70
 
@@ -31,13 +31,14 @@ RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
     set -eu; \
     export GIT_CONFIG_GLOBAL=/run/hanzo.gitconfig; \
     go mod download
-COPY main.go ./
+COPY main.go runner.version ./
 COPY internal ./internal
 RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
     --mount=type=bind,source=scripts/gitconfig,target=/run/hanzo.gitconfig \
     set -eu; \
     export GIT_CONFIG_GLOBAL=/run/hanzo.gitconfig; \
-    go build -trimpath -ldflags="-s -w" -o /out/runner .; \
+    version="$(cat runner.version)"; \
+    go build -trimpath -ldflags="-s -w -X github.com/hanzoai/runner/internal/pkg/ver.version=${version}" -o /out/runner .; \
     git init -q /tmp/spa; \
     git -C /tmp/spa fetch -q --depth 1 "${SPA_REPO}" "${SPA_REF}"; \
     git -C /tmp/spa checkout -q FETCH_HEAD; \
@@ -233,6 +234,7 @@ RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/tes
     esac; \
     test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.5; \
     test "$(bun --version)" = 1.3.9; \
+    test "$(/bin/runner --version)" = "runner version $(cat /etc/runner-version)"; \
     test -f "$RUNNER_TOOL_CACHE/go/1.27.5/$( [ "$TARGETARCH" = amd64 ] && echo x64 || echo arm64 ).complete"; \
     test "$(command -v git)" = /usr/local/bin/git; \
     git --version; \
