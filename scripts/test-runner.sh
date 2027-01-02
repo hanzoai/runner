@@ -87,6 +87,9 @@ grep -Fq 'sh /tmp/test-loader.sh' "$root/Dockerfile" || fail "final image must o
 sh -n "$root/scripts/test-configure.sh" || fail "invalid configure test"
 grep -Fq 'sh /tmp/test-configure.sh' "$root/Dockerfile" || fail "final image must build against bison, flex and zlib"
 sh -n "$root/scripts/test-cache.sh" || fail "invalid tool and action cache test"
+if grep -q 'setup-bun' "$root/scripts/actions.txt"; then
+  fail "the image must bundle Bun without a setup action"
+fi
 grep -Fq 'sh /tmp/test-cache.sh' "$root/Dockerfile" || fail "final image must test the tool and action caches"
 [ "$(grep -c 'sha256 = "[0-9a-f]\{64\}";' "$root/scripts/bun.nix")" = 2 ] || fail "Bun 1.3.9 must be pinned by SHA-256 digest for both platforms in scripts/bun.nix"
 grep -Fq 'version = "1.100.1";' "$root/scripts/rust-toolchain.nix" || fail "runner must pin Rust 1.100.1"

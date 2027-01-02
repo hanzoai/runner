@@ -186,6 +186,8 @@ ENV PATH=/home/sandbox/.local/bin:/home/sandbox/go/bin:/usr/local/go/bin:/usr/lo
     HANZO_OCI_REGISTRY=https://oci.zt \
     HANZO_PQ_CA_CERT=/etc/hanzo/pq-zap-tls/ca.crt \
     RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
+    CHROME_PATH=/bin/chromium \
+    FONTCONFIG_FILE=/etc/hanzo/fonts.conf \
     PKG_CONFIG_PATH=/lib/pkgconfig:/share/pkgconfig \
     GOFLAGS=-p=2 \
     GOTOOLCHAIN=auto \
@@ -243,6 +245,12 @@ RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/tes
     sh /tmp/test-desktop.sh; \
     sh /tmp/test-loader.sh; \
     sh /tmp/test-cache.sh; \
+    dir="$(mktemp -d)"; \
+    HOME="$dir/.home" HANZO_WORK_DIR="$dir" HANZO_DATA_DIR="$dir/.data" \
+      /bin/hanzo-runner-init sh /tmp/test-cache.sh; \
+    test ! -L "$dir/.home/.cache/act"; \
+    test "$dir/.home/.cache/act/tool_cache" -ef "$RUNNER_TOOL_CACHE"; \
+    rm -rf "$dir"; \
     sh /tmp/test-configure.sh; \
     hanzo --version; \
     sh /tmp/test-rust.sh 1.100.1 "$host" x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-apple-darwin

@@ -107,6 +107,18 @@ for d in \
   fi
 done
 
+# A ramfs job has a fresh home. Keep its work and new cache entries there,
+# and expose only the actions and tools baked into this job's VM image.
+if [ "$HOME" = "${HANZO_WORK_DIR:-/work}/.home" ]; then
+  mkdir -p "$HOME/.cache/act" "$HOME/.bun/bin"
+  for action in /home/sandbox/.cache/act/*; do
+    [ -d "$action" ] || continue
+    dest="$HOME/.cache/act/${action##*/}"
+    [ -e "$dest" ] || ln -s "$action" "$dest"
+  done
+  [ -e "$HOME/.bun/bin/bun" ] || ln -s /bin/bun "$HOME/.bun/bin/bun"
+fi
+
 resolve_runner() {
   if [ -n "${HANZO_RUNNER_BIN:-}" ] && [ -x "${HANZO_RUNNER_BIN}" ]; then
     printf '%s\n' "${HANZO_RUNNER_BIN}"
