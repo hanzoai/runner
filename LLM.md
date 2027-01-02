@@ -42,6 +42,12 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
     Jobs still supply their cross linkers and platform SDKs. Check
     `rustc --print target-libdir --target "$target"` for libstd before
     attempting to install a target. The runner does not require rustup.
+  - Bun 1.3.9 is the SHA256-pinned release in `scripts/bun.nix`. Go is also
+    linked into the tool cache, so `actions/setup-go` finds it without a
+    download. `/lib/foreign` (`LD_LIBRARY_PATH`) holds zlib for toolchains a
+    job downloads itself.
+  - `/usr/local/bin/git` repeats `clone`, `fetch` and `ls-remote` on 502, 503
+    and 504, with waits. It never repeats a push.
   - The pinned image provides CMake, Perl and libclang for Rust native dependencies.
     CMake inherits Cargo's job limit unless the job supplies a tighter limit.
   - Node tests use the locked `mke2fs` and its config, `systemctl`, `nft` and

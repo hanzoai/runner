@@ -50,6 +50,7 @@ COPY scripts ./scripts
 COPY --from=go-builder /out/runner /tmp/out/runner
 COPY --from=go-builder /out/spa /tmp/out/spa
 COPY --from=go-builder /usr/local/go /tmp/out/go
+ARG TARGETARCH
 
 # Materialize the reproducible Hanzo OS Runner Nix environment + full store closure,
 # install first-party runner/spa and Go 1.27.5, and compile first-party hanzo CLI.
@@ -109,6 +110,12 @@ RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
     git clone --depth 1 --branch "${HANZO_CLI_REF}" "${HANZO_CLI_REPO}" /tmp/hanzo-cli; \
     (cd /tmp/hanzo-cli && cargo build --release --bin hanzo && install -m 0755 target/release/hanzo /rootfs/bin/hanzo); \
     ln -sf /bin/hanzo /rootfs/usr/local/bin/hanzo; \
+    install -m 0755 scripts/git-retry.sh /rootfs/usr/local/bin/git; \
+    case "$TARGETARCH" in amd64) tool=x64 ;; arm64) tool=arm64 ;; *) exit 1 ;; esac; \
+    gover="$(GOTOOLCHAIN=local /tmp/out/go/bin/go env GOVERSION)"; \
+    mkdir -p "/rootfs/opt/hostedtoolcache/go/${gover#go}"; \
+    ln -s /usr/local/go "/rootfs/opt/hostedtoolcache/go/${gover#go}/$tool"; \
+    touch "/rootfs/opt/hostedtoolcache/go/${gover#go}/$tool.complete"; \
     ln -sf /opt/hostedtoolcache /rootfs/home/sandbox/.cache/act/tool_cache; \
     rm -rf /tmp/hanzo-cli /tmp/out; \
     chmod 1777 /rootfs/tmp /rootfs/var/tmp /rootfs/work /rootfs/data /rootfs/run/hanzo-broker; \
@@ -132,6 +139,7 @@ ENV PATH=/home/sandbox/.local/bin:/usr/local/go/bin:/usr/local/bin:/bin \
     CARGO_BUILD_JOBS=2 \
     CMAKE_BUILD_PARALLEL_LEVEL=2 \
     LIBCLANG_PATH=/lib \
+    LD_LIBRARY_PATH=/lib/foreign \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     TZ=UTC \
@@ -165,6 +173,10 @@ RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/tes
       *) exit 1 ;; \
     esac; \
     test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.5; \
+    test "$(bun --version)" = 1.3.9; \
+    test -f "$RUNNER_TOOL_CACHE/go/1.27.5/$( [ "$TARGETARCH" = amd64 ] && echo x64 || echo arm64 ).complete"; \
+    test "$(command -v git)" = /usr/local/bin/git; \
+    git --version; \
     sh /tmp/test-vm-tools.sh; \
     sh /tmp/test-postgres.sh; \
     sh /tmp/test-desktop.sh; \

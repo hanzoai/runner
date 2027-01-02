@@ -35,6 +35,7 @@
           work = "/work";
           dataDir = "/data";
           rust = pkgs.callPackage ./scripts/rust-toolchain.nix { };
+          bun = pkgs.callPackage ./scripts/bun.nix { };
 
           runnerPackages = (with pkgs; [
             bashInteractive
@@ -72,6 +73,7 @@
             (lib.getLib llvmPackages.libclang)
             pkg-config
             rust
+            bun
             stdenv.cc.libc
             kubectl
             skopeo
@@ -83,7 +85,6 @@
           ++ lib.optional (pkgs ? yq-go) pkgs.yq-go
           ++ lib.optional (pkgs ? pnpm) pkgs.pnpm
           ++ lib.optional (pkgs ? yarn) pkgs.yarn
-          ++ lib.optional (pkgs ? bun) pkgs.bun
 
           ++ lib.optional (pkgs ? lld) pkgs.lld
           ++ lib.optional (pkgs ? openssl) pkgs.openssl
@@ -218,6 +219,14 @@ EOF
             PKG_CONFIG_PATH="$out/lib/pkgconfig" bash ${./scripts/test-desktop.sh}
           '';
 
+          # A toolchain a job downloads (rustup's rustc, for one) runs on the image's
+          # loader, which searches only glibc. This directory holds what such a
+          # binary needs besides, and LD_LIBRARY_PATH names it.
+          foreign = runCommand "hanzo-runner-foreign" { } ''
+            mkdir -p "$out/lib/foreign"
+            ln -s ${lib.getLib pkgs.zlib}/lib/libz.so.1 "$out/lib/foreign/libz.so.1"
+          '';
+
           runnerEnv = buildEnv {
             name = "hanzo-os-runner-env-${version}";
             paths = runnerPackages ++ [
@@ -225,6 +234,7 @@ EOF
               postgresTest
               desktop
               hanzoRunnerInit
+              foreign
               passwd
               group
               nsswitch
@@ -278,6 +288,7 @@ EOF
                 "CARGO_BUILD_JOBS=2"
                 "CMAKE_BUILD_PARALLEL_LEVEL=2"
                 "LIBCLANG_PATH=/lib"
+                "LD_LIBRARY_PATH=/lib/foreign"
                 "HOME=${home}"
                 "HANZO_WORK_DIR=${work}"
                 "HANZO_DATA_DIR=${dataDir}"

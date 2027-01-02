@@ -71,6 +71,12 @@ sh -n "$root/scripts/test-vm-tools.sh" || fail "invalid VM tool smoke test"
 grep -Fq 'sh ${./scripts/test-vm-tools.sh} "$out"' "$root/flake.nix" || fail "Nix must execute the VM tool checks"
 grep -Fq 'sh /tmp/test-vm-tools.sh' "$root/Dockerfile" || fail "final image must test VM tools"
 grep -Fq '/test-vm-tools.sh"' "$root/scripts/test-native-image.sh" || fail "native image must test VM tools"
+bash -n "$root/scripts/git-retry.sh" || fail "invalid git retry wrapper"
+grep -Fq 'install -m 0755 scripts/git-retry.sh /rootfs/usr/local/bin/git' "$root/Dockerfile" || fail "image must install the git retry wrapper"
+grep -Fq 'version = "1.3.9";' "$root/scripts/bun.nix" || fail "runner must pin Bun 1.3.9"
+for f in "$root/Dockerfile" "$root/flake.nix"; do
+  grep -Fq 'LD_LIBRARY_PATH=/lib/foreign' "$f" || fail "$f must name the libraries of downloaded toolchains"
+done
 bash -n "$root/scripts/hanzo-test-postgres.sh" || fail "invalid isolated PostgreSQL helper"
 sh -n "$root/scripts/test-postgres.sh" || fail "invalid PostgreSQL smoke test"
 grep -Fq 'sh ${./scripts/test-postgres.sh} "$out"' "$root/flake.nix" || fail "runnerEnv must exercise PostgreSQL"
