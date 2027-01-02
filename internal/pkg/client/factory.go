@@ -29,18 +29,18 @@ import (
 	"zap-proto.io/zip"
 )
 
-// Forge is a live handle to one Hanzo Factory instance. Every operation is a
+// Factory is a live handle to one Hanzo Factory instance. Every operation is a
 // zip.Call addressed by the op's name, so the runner never spells a URL: Factory
 // registers POST /v1/runner/<name> and zip derives the name both ends use from it.
-type Forge struct {
+type Factory struct {
 	address string // as configured, and what a job is told Hanzo Factory is
 	uuid    string // the handle Hanzo Factory gave this runner; empty until it registers
 	tokens  Tokens // the owner's credential the runner runs with
 	conn    *zip.Conn
-	wire    *wire
+	patient *zip.Conn // for the calls a job starts by, which wait longer for their answer
 }
 
-var _ Client = (*Forge)(nil)
+var _ Client = (*Factory)(nil)
 
 // IsLoopbackHost reports whether host (without port or brackets) is loopback.
 func IsLoopbackHost(host string) bool {
@@ -51,8 +51,8 @@ func IsLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// ValidateForgeURL checks that address is an https:// URL (or loopback-only http:// / zap:// URL).
-func ValidateForgeURL(address string) (*url.URL, error) {
+// ValidateURL checks that address is an https:// URL (or loopback-only http:// / zap:// URL).
+func ValidateURL(address string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(address))
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "zap") {
 		return nil, fmt.Errorf("Hanzo Factory address %q is not an absolute URL", address)
@@ -97,13 +97,13 @@ func ParseBrokerUnixSocket(raw string) (string, bool, error) {
 // token tokens gives for it, and uuid, the handle Factory gave this runner when it
 // registered (empty while registering); wait bounds a call, and insecure accepts a
 // certificate this host does not trust.
-func New(address, uuid string, tokens Tokens, insecure bool, wait time.Duration) (*Forge, error) {
-	if _, err := ValidateForgeURL(address); err != nil {
+func New(address, uuid string, tokens Tokens, insecure bool, wait time.Duration) (*Factory, error) {
+	if _, err := ValidateURL(address); err != nil {
 		return nil, err
 	}
 	for _, envKey := range []string{"RUNNER_INSTANCE_URL", "RUNNER_URL"} {
 		if envURL := strings.TrimSpace(os.Getenv(envKey)); envURL != "" {
-			if _, err := ValidateForgeURL(envURL); err != nil {
+			if _, err := ValidateURL(envURL); err != nil {
 				return nil, fmt.Errorf("%s: %w", envKey, err)
 			}
 		}
@@ -115,16 +115,26 @@ func New(address, uuid string, tokens Tokens, insecure bool, wait time.Duration)
 	if b := BrokerFromEnv(); b != "" {
 		via = b
 	}
-	conn, w, err := dial(via, insecure, wait)
+	conn, err := dial(via, insecure, wait)
 	if err != nil {
 		return nil, err
 	}
-	return &Forge{address: address, uuid: uuid, tokens: tokens, conn: conn, wire: w}, nil
+	// A job starts by its registration, declaration, claim and first report, so those
+	// wait at least the longest wait between tries for their answer.
+	long := wait
+	if long > 0 {
+		long = max(long, longest)
+	}
+	patient, err := dial(via, insecure, long)
+	if err != nil {
+		return nil, err
+	}
+	return &Factory{address: address, uuid: uuid, tokens: tokens, conn: conn, patient: patient}, nil
 }
 
 // credential is what a call presents: the owner's bearer, and which of its runners is
 // calling.
-func (f *Forge) credential(ctx context.Context) (factory.Credential, error) {
+func (f *Factory) credential(ctx context.Context) (factory.Credential, error) {
 	token, err := f.tokens.Token(ctx)
 	if err != nil {
 		return factory.Credential{}, err
@@ -132,7 +142,7 @@ func (f *Forge) credential(ctx context.Context) (factory.Credential, error) {
 	return factory.Credential{UUID: f.uuid, Token: "Bearer " + token}, nil
 }
 
-func (f *Forge) Address() string { return f.address }
+func (f *Factory) Address() string { return f.address }
 
 // scheme names the wire a runner reaches Hanzo Factory over: ordinary HTTP/HTTPS or
 // native ZAP, with a ceiling on the wait and the operator's answer on certificates.
@@ -143,7 +153,7 @@ func (f *Forge) Address() string { return f.address }
 // and no longer able to serve it — a capability removed at a distance from
 // whatever asked for it next.
 const (
-	scheme                 = "forge"
+	scheme                 = "factory"
 	defaultPQTLSPath       = "/etc/hanzo/pq-zap-tls"
 	defaultPQTLSServerName = "hanzo-pq-zap.internal"
 )
@@ -159,46 +169,42 @@ var (
 // — a context deadline fails it before the first byte and never after — so
 // an upstream that accepts a connection and then says nothing would hold the poll
 // loop for as long as it liked.
-func dial(address string, insecure bool, wait time.Duration) (*zip.Conn, *wire, error) {
+func dial(address string, insecure bool, wait time.Duration) (*zip.Conn, error) {
 	sockPath, isUnix, err := ParseBrokerUnixSocket(address)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if isUnix {
 		dialMu.Lock()
 		defer dialMu.Unlock()
 
-		var w *wire
 		zip.RegisterTransport(scheme, zip.Transport{Dial: func(_ string) zip.Client {
 			zt := zhttp.Dial("unix", sockPath)
 			if wait > 0 {
 				zt.SetDialTimeout(wait)
 				zt.SetReadTimeout(wait)
 			}
-			w = &wire{zapClient: zt, failed: map[string]error{}}
-			return w
+			return zt
 		}})
-		conn, err := zip.Dial(scheme + "://unix")
-		return conn, w, err
+		return zip.Dial(scheme + "://unix")
 	}
 
-	u, err := ValidateForgeURL(address)
+	u, err := ValidateURL(address)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	secure := u.Scheme == "https"
 	var tlsCfg *tls.Config
 	if secure {
 		tlsCfg, err = verify(u.Hostname(), insecure, pqTLSPath)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 
 	dialMu.Lock()
 	defer dialMu.Unlock()
 
-	var w *wire // zip.Dial dials the transport before it returns
 	zip.RegisterTransport(scheme, zip.Transport{Dial: func(addr string) zip.Client {
 		if u.Scheme == "zap" {
 			zt := zhttp.Dial("tcp", addr)
@@ -206,82 +212,36 @@ func dial(address string, insecure bool, wait time.Duration) (*zip.Conn, *wire, 
 				zt.SetDialTimeout(wait)
 				zt.SetReadTimeout(wait)
 			}
-			w = &wire{zapClient: zt, failed: map[string]error{}}
-			return w
+			return zt
 		}
-		w = &wire{HostClient: &fasthttp.HostClient{
+		return &wire{&fasthttp.HostClient{
 			Addr:                   port(addr, secure),
 			IsTLS:                  secure,
 			TLSConfig:              tlsCfg,
 			DisablePathNormalizing: true,
 			ReadTimeout:            wait,
 			WriteTimeout:           wait,
-		}, failed: map[string]error{}}
-		return w
+		}}
 	}})
 	// Host only: the op plane answers at the root of Hanzo Factory, and a dialer
 	// cannot use a path.
-	conn, err := zip.Dial(scheme + "://" + u.Host)
-	return conn, w, err
+	return zip.Dial(scheme + "://" + u.Host)
 }
 
-// wire is the transport client Hanzo Factory (or broker) is reached over. It states
-// the request's scheme as the client's own when speaking over HTTP/HTTPS: zip
-// addresses a call by host and path and leaves the URI's scheme at fasthttp's default,
-// http, and a HostClient with IsTLS refuses a request whose scheme says otherwise
-// ("can't follow redirects to a different protocol") before it dials, so an https
-// Factory endpoint was unreachable. And it keeps each op's last transport error as the transport gave it:
-// zip.Call reports one as text, and whether a call left this host (unsent) is read
-// from the error's type.
-type wire struct {
-	*fasthttp.HostClient
-	zapClient *zhttp.Transport
-	mu        sync.Mutex
-	failed    map[string]error // by the op's path; nil once a call reached Hanzo Factory
-}
+// wire is the HTTP client Hanzo Factory (or broker) is reached over. It states the
+// request's scheme as the client's own: zip addresses a call by host and path and leaves
+// the URI's scheme at fasthttp's default, http, and a HostClient with IsTLS refuses a
+// request whose scheme says otherwise ("can't follow redirects to a different protocol")
+// before it dials.
+type wire struct{ *fasthttp.HostClient }
 
 func (c *wire) Do(req *fasthttp.Request, resp *fasthttp.Response) error {
-	var err error
-	if c.zapClient != nil {
-		err = c.zapClient.Do(req, resp)
+	if c.IsTLS {
+		req.URI().SetScheme("https")
 	} else {
-		if c.IsTLS {
-			req.URI().SetScheme("https")
-		} else {
-			req.URI().SetScheme("http")
-		}
-		err = c.HostClient.Do(req, resp)
+		req.URI().SetScheme("http")
 	}
-	c.mu.Lock()
-	c.failed[string(req.URI().Path())] = err
-	c.mu.Unlock()
-	return err
-}
-
-// last is the transport error of op's last call, nil when it reached Hanzo Factory.
-func (c *wire) last(op string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.failed[zip.CallPath+op]
-}
-
-// unsent reports whether err, a call's transport error, came before the request
-// left this host: Factory's name did not resolve, or no connection to it was
-// made. Hanzo Factory saw nothing of such a call. A failure once the request was
-// written — a reply that did not come in time, a connection closed or reset
-// before the answer — is not unsent: Factory may have acted on it.
-func unsent(err error) bool {
-	var dns *net.DNSError
-	var op *net.OpError
-	switch {
-	case err == nil:
-		return false
-	case errors.As(err, &dns):
-		return true
-	case errors.As(err, &op):
-		return op.Op == "dial"
-	}
-	return errors.Is(err, fasthttp.ErrDialTimeout)
+	return c.HostClient.Do(req, resp)
 }
 
 // port defaults the port a URL usually omits and a dialer never can.
@@ -374,64 +334,84 @@ func isInternalHost(host string) bool {
 	return false
 }
 
-// tries is how many times a call Hanzo Factory never took is sent, step how much longer
-// each wait between is than the last, and longest the most one wait lasts: 2, 4, ... 20,
-// 20, ... s, about four minutes in all, which outlasts a Factory restart.
-const (
-	tries   = 17
-	step    = 2 * time.Second
-	longest = 20 * time.Second
-)
-
-// call sends op, and sends it again while Factory never took it: the request did not leave
-// this host (unsent), or the edge answered 503 for want of a Factory to hand it to. Any
-// other answer, and any failure after the request was sent, is returned at once.
-func call[In, Out any](ctx context.Context, f *Forge, op string, in *In) (*Out, error) {
-	for try := 1; ; try++ {
-		out, err := take(zip.Call[In, Out](ctx, f.conn, op, in))
+// ready makes one of the calls a job starts by, and makes it again through an outage.
+// A declaration said twice is the same declaration, and a report Factory already took
+// stays as it is. A registration or a claim whose answer was lost may have been taken:
+// Factory refuses a second runner for a job, and gives a pod's runner its task again
+// only from the release that sends a task again, which is deployed before this runner.
+// Without it a lost claim ends the run with an error. lost reports that a try failed in
+// a way that may have reached Factory.
+func ready[In, Out any](ctx context.Context, f *Factory, op string, in *In, cred *factory.Credential) (out *Out, lost bool, err error) {
+	again := Transient
+	if _, brokered := f.tokens.(Brokered); brokered && op == "post_runner_register" {
+		// A broker sends a registration on once. Only its 503 says it has sent nothing.
+		again = func(err error) bool {
+			var fault *zip.HTTPError
+			return errors.As(err, &fault) && fault.Status == fasthttp.StatusServiceUnavailable
+		}
+	}
+	err = Retry(ctx, op, again, func() error {
+		held, err := f.credential(ctx)
+		if err != nil {
+			return err
+		}
+		*cred = held
+		out, err = take(zip.Call[In, Out](ctx, f.patient, op, in))
 		var fault *zip.HTTPError
-		away := errors.As(err, &fault) && fault.Status == fasthttp.StatusServiceUnavailable
-		if err == nil || try == tries || !away && !unsent(f.wire.last(op)) {
-			return out, err
+		if errors.As(err, &fault) && fault.Status != fasthttp.StatusServiceUnavailable && Transient(err) {
+			lost = true
 		}
-		wait := min(time.Duration(try)*step, longest)
-		log.WithError(err).Warnf("%s: Hanzo Factory was not reached (try %d of %d); again in %s", op, try, tries, wait)
-		select {
-		case <-ctx.Done():
-			return nil, err
-		case <-time.After(wait):
+		return err
+	})
+	return out, lost, err
+}
+
+func (f *Factory) Register(ctx context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
+	out, _, err := ready[factory.RegisterIn, factory.RegisterOut](ctx, f, "post_runner_register", in, &in.Credential)
+	return out, err
+}
+
+func (f *Factory) Declare(ctx context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
+	out, _, err := ready[factory.DeclareIn, factory.DeclareOut](ctx, f, "post_runner_declare", in, &in.Credential)
+	return out, err
+}
+
+// Task claims work, and hands it out only once Factory has taken its first report.
+func (f *Factory) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
+	out, lost, err := ready[factory.TaskIn, factory.TaskOut](ctx, f, "post_runner_task", in, &in.Credential)
+	if err != nil {
+		return nil, err
+	}
+	if out == nil || out.Task == nil {
+		// The lost answer may have carried the job, so this is not "no work".
+		if lost {
+			return nil, errors.New("a claim went unanswered and no task came after it")
 		}
+		return out, nil
 	}
-}
-
-func (f *Forge) Register(ctx context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
-	cred, err := f.credential(ctx)
+	// A Factory that sends a task again does so until a report of it arrives, so the task is
+	// given to the caller, and anything of it runs, only once Factory has taken the first one.
+	first := &factory.StateIn{State: factory.State{ID: out.Task.ID}}
+	held, _, err := ready[factory.StateIn, factory.StateOut](ctx, f, "post_runner_state", first, &first.Credential)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("first report of task %d: %w", out.Task.ID, err)
 	}
-	in.Credential = cred
-	return call[factory.RegisterIn, factory.RegisterOut](ctx, f, "post_runner_register", in)
+	if held.State.Result == factory.Pending {
+		return out, nil
+	}
+	// The task ended before it began: none of it runs. Reporting it cancelled settles one
+	// that is still cancelling.
+	log.Infof("task %d is %s before its first step; not run", out.Task.ID, held.State.Result)
+	last := &factory.StateIn{State: factory.State{ID: out.Task.ID, Result: factory.Cancelled, Stopped: time.Now().UnixNano()}}
+	if _, _, err := ready[factory.StateIn, factory.StateOut](ctx, f, "post_runner_state", last, &last.Credential); err != nil {
+		return nil, fmt.Errorf("report task %d cancelled: %w", out.Task.ID, err)
+	}
+	return &factory.TaskOut{Queue: out.Queue}, nil
 }
 
-func (f *Forge) Declare(ctx context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
-	cred, err := f.credential(ctx)
-	if err != nil {
-		return nil, err
-	}
-	in.Credential = cred
-	return call[factory.DeclareIn, factory.DeclareOut](ctx, f, "post_runner_declare", in)
-}
-
-func (f *Forge) Task(ctx context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
-	cred, err := f.credential(ctx)
-	if err != nil {
-		return nil, err
-	}
-	in.Credential = cred
-	return call[factory.TaskIn, factory.TaskOut](ctx, f, "post_runner_task", in)
-}
-
-func (f *Forge) State(ctx context.Context, in *factory.StateIn) (*factory.StateOut, error) {
+// State and Log are sent once: the reporter, which holds what they carry, says when to
+// send it again.
+func (f *Factory) State(ctx context.Context, in *factory.StateIn) (*factory.StateOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err
@@ -440,7 +420,7 @@ func (f *Forge) State(ctx context.Context, in *factory.StateIn) (*factory.StateO
 	return take(zip.Call[factory.StateIn, factory.StateOut](ctx, f.conn, "post_runner_state", in))
 }
 
-func (f *Forge) Log(ctx context.Context, in *factory.LogIn) (*factory.LogOut, error) {
+func (f *Factory) Log(ctx context.Context, in *factory.LogIn) (*factory.LogOut, error) {
 	cred, err := f.credential(ctx)
 	if err != nil {
 		return nil, err

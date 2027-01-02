@@ -11,8 +11,29 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
   store closure (`flake.nix` / `flake.lock`, identical `nixos-25.05` revision as
   `hanzoai/os/sandbox/default.nix`) plus first-party local source compilation of
   `runner` (`main.go` + `internal/`, linked with `github.com/hanzoai/act`
-  zero-Docker native VM `:host` executor) and `hanzoai/cli` (`hanzo`). Zero
-  vendored directories and zero unverified binary downloads.
+  zero-Docker native VM `:host` executor), plus first-party `hanzoai/cli`
+  (`hanzo`) and `hanzoai/spa` (`spa`) compiled from pinned commits and Bun
+  1.3.9 pinned by SHA-256 in `scripts/bun.nix`. Zero vendored directories and zero unverified
+  binary downloads.
+- **Nothing to download at job start**: Go 1.27.5 and Node 22 are in the tool
+  cache `setup-go` and `setup-node` read, and the actions of `scripts/actions.txt`
+  are in the action cache, each ref set to the commit recorded beside it, wherever
+  upstream has moved it since; editing that file takes a newer one. A single-use
+  runner uses them without asking their origin. Bun 1.3.9, Rust, Cargo, CMake,
+  Ninja, bison and flex are on `PATH`.
+- **C builds**: `CPATH=/lib/devel/include` and `LIBRARY_PATH=/lib/devel/lib`
+  hold zlib's headers and library, so a plain `./configure && make` finds
+  them. `pkg-config` knows zlib too.
+- **Outages**: registration, declaration, the claim and the reports are made
+  again for about twelve minutes while the issuer or Hanzo Factory does not
+  answer or answers with 429 or a server fault. A pod's registration is made
+  again only while its broker has sent nothing to Factory, and a host broker's
+  not at all. A single-use runner tries its log seal for 150 seconds first, so
+  the outcome arrives before Factory fails a task silent for ten minutes. A
+  refusal is final at once, but for IAM's 400 to a broker, which is asked again
+  for a minute while IAM's replicas are replaced (not at a host's registration).
+  A claim whose answer was lost gets its task only from a Factory that sends a
+  task again, which is deployed before this runner.
 - **Pure-PQ ZAP & Native `.zt` Only**:
   - Build steps mount `scripts/gitconfig` read-only. Git reads the existing
     build secret on demand for the two Hanzo origins without logging it or
@@ -42,28 +63,30 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
     Jobs still supply their cross linkers and platform SDKs. Check
     `rustc --print target-libdir --target "$target"` for libstd before
     attempting to install a target. The runner does not require rustup.
-  - Bun 1.3.9 is the SHA256-pinned release in `scripts/bun.nix`. Go is also
-    linked into the tool cache, so `actions/setup-go` finds it without a
-    download. `/lib/foreign` (`LD_LIBRARY_PATH`) holds zlib for toolchains a
-    job downloads itself.
+  - Bun 1.3.9 is the SHA256-pinned release in `scripts/bun.nix`. Go and Node 22
+    are linked into the tool cache, so `actions/setup-go` and `actions/setup-node`
+    find them without a download.
   - `/usr/local/bin/git` repeats `clone`, `fetch`, `ls-remote` and `submodule
     update` on 502, 503 and 504, with waits. It never repeats a push or a
     command reading stdin. The clones made for `uses:` are go-git inside
     `github.com/hanzoai/act` (`common/git`, `runner/action_cache.go`), out of reach.
   - The Dockerfile builds the CLI and SPA from pinned commits.
   - The pinned image provides CMake, Perl and libclang for Rust native dependencies.
+  - `LD_LIBRARY_PATH=/lib/loader` holds libstdc++, libgcc_s, libatomic and zlib
+    alone, for programs a job downloads (Node, a `rustup` toolchain). The image
+    has no `sudo`: a job runs without privileges.
     CMake inherits Cargo's job limit unless the job supplies a tighter limit.
   - Node tests use the locked `mke2fs` and its config, `systemctl`, `nft` and
-    `unshare` clients. Both image paths check them offline as the job user.
+    `unshare` clients. The image build checks them offline as the job user.
     The smoke test uses an ext4 dry run on a scratch file and version queries.
     No host system bus, block devices or extra privileges are needed.
   - Run database tests with `hanzo-test-postgres APP_TEST_POSTGRES_DSN command args...`.
     The pinned PostgreSQL 17 server starts on demand, accepts only the job
     user over a private Unix socket and shuts down when the command exits.
-    Both image paths check peer login, error propagation and cleanup offline.
+    The image build checks peer login, error propagation and cleanup offline.
     No SQL credentials or external database are needed.
   - `pkg-config` finds WebKitGTK 4.1, GTK 3, libsoup 3, ALSA and D-Bus for the
-    desktop app. Both image paths link and run a program against them offline.
+    desktop app. The image build links and runs a program against them offline.
   - Auto-detects mounted read-only `/cache` (`GOMODCACHE=/cache/gomod`,
     `PNPM_STORE_PATH=/cache/pnpm`).
 - **Workloads, One Image (`/bin/hanzo-runner-init` under `tini`)**:
