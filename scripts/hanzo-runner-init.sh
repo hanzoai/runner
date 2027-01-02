@@ -17,6 +17,14 @@ fail() {
   exit 1
 }
 
+# A managed machine submits to the VM. It must not run an image command.
+for path in /etc/hanzo/cloud-build /etc/systemd/system/hanzo-vm-k3s.service \
+  /etc/systemd/system/hanzo-host-tune.service /Library/LaunchAgents/ai.hanzo.hanzod.plist; do
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    fail "host execution disabled. Use hanzo build --cloud or hanzo test --cloud"
+  fi
+done
+
 reject_insecure_endpoint() {
   var_name=$1
   var_val=$2
@@ -119,6 +127,7 @@ resolve_runner() {
 }
 
 normalize_host_labels() {
+  set -f
   raw_labels=$1
   out=""
   old_ifs=$IFS
@@ -128,6 +137,9 @@ normalize_host_labels() {
     trimmed=$(printf '%s' "$item" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     [ -n "$trimmed" ] || continue
     case "$trimmed" in
+      :*|*:*:*)
+        fail "invalid runner label '$trimmed'"
+        ;;
       *:docker*|*:podman*)
         fail "container-in-container label '$trimmed' is forbidden on hanzo-vm; use :host native execution"
         ;;
@@ -202,9 +214,18 @@ if [ -n "${RUNNER_INSTANCE_URL:-}${RUNNER_URL:-}${HANZO_RUNNER_BROKER:-}${RUNNER
     esac
   fi
 
-  arch_tag=$(uname -m 2>/dev/null | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-  raw_labels="${RUNNER_LABELS:-linux-${arch_tag}}"
-  export RUNNER_LABELS="$(normalize_host_labels "$raw_labels")"
+  raw_labels=${RUNNER_LABELS:-}
+  if [ -z "$raw_labels" ]; then
+    arch_tag=$(uname -m)
+    case "$arch_tag" in
+      x86_64) arch_tag=amd64 ;;
+      aarch64) arch_tag=arm64 ;;
+    esac
+    raw_labels="linux-${arch_tag}"
+  fi
+  RUNNER_LABELS=$(normalize_host_labels "$raw_labels") || exit 1
+  [ -n "$RUNNER_LABELS" ] || fail "no runner labels"
+  export RUNNER_LABELS
   export RUNNER_NAME="${RUNNER_NAME:-$(hostname 2>/dev/null || echo hanzo-runner)}"
 
   sock_path=""
