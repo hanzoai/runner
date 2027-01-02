@@ -67,6 +67,8 @@
             pkg-config
             rust
             bun
+            chromium
+            fontconfig
             stdenv.cc.libc
             kubectl
             skopeo
@@ -229,12 +231,24 @@ EOF
             ln -s ${lib.getLib pkgs.zlib}/lib/libz.so "$out/lib/devel/lib/"
           '';
 
+          # Fonts are read-only in the image. Each job owns its cache.
+          fonts = writeTextDir "etc/hanzo/fonts.conf" ''
+            <?xml version="1.0"?>
+            <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+            <fontconfig>
+              <dir>${pkgs.dejavu_fonts}/share/fonts</dir>
+              <alias><family>sans-serif</family><prefer><family>DejaVu Sans</family></prefer></alias>
+              <cachedir prefix="xdg">fontconfig</cachedir>
+            </fontconfig>
+          '';
+
           runnerEnv = buildEnv {
             name = "hanzo-os-runner-env-${version}";
             paths = runnerPackages ++ [
               vmTools
               postgresTest
               desktop
+              fonts
               loader
               devel
               hanzoRunnerInit

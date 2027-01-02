@@ -40,16 +40,19 @@ const (
 var defaultIAMZAPAddr = "zap://cloud.zt"
 
 func isLegacyClusterHost(host string) bool {
-	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	return strings.HasSuffix(h, ".svc.cluster.local") ||
-		strings.HasSuffix(h, ".svc") ||
-		strings.Contains(h, ".svc.")
+	// Check DNS labels without copying the hostname or assuming a cluster suffix.
+	_, domain, _ := strings.Cut(strings.TrimSpace(host), ".")
+	for label := range strings.SplitSeq(domain, ".") {
+		if strings.EqualFold(label, "svc") {
+			return true
+		}
+	}
+	return false
 }
 
 // parseIAMZAPAddr validates a Pure-PQ ZAP endpoint using the single canonical
 // `zap://` scheme (defaulting port to :9999) and rejects plaintext `zap+plain://`,
-// non-canonical schemes (`zap+zt://`, `http://`, etc.), and legacy Kubernetes
-// `*.svc.cluster.local` / `*.svc` DNS names.
+// non-canonical schemes and Kubernetes service DNS names.
 func parseIAMZAPAddr(raw string) (host, dialAddr string, err error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -84,7 +87,7 @@ func parseIAMZAPAddr(raw string) (host, dialAddr string, err error) {
 }
 
 // validateIAMURL validates an IAM issuer or token_endpoint URL.
-// Rejects legacy Kubernetes *.svc.cluster.local / *.svc DNS, plaintext zap+plain://,
+// Rejects Kubernetes service DNS, plaintext zap+plain://,
 // non-canonical zap+zt://, and non-loopback plaintext http://.
 func validateIAMURL(label, raw string) (*url.URL, error) {
 	s := strings.TrimSpace(raw)

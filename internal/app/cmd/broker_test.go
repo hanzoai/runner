@@ -13,6 +13,7 @@ import (
 
 	"github.com/hanzoai/runner/internal/pkg/broker"
 	"github.com/hanzoai/runner/internal/pkg/client"
+	"github.com/hanzoai/runner/internal/pkg/config"
 	factory "hanzo.ai/git/modules/actions/runner"
 
 	"github.com/stretchr/testify/assert"
@@ -43,7 +44,8 @@ func TestValidateBrokerListenAddrAndZapUnixCustomModeE2E(t *testing.T) {
 	app := zip.New(zip.Config{DisableStartupMessage: true})
 	app.Post("/v1/runner/register", func(_ context.Context, in *factory.RegisterIn) (*factory.RegisterOut, error) {
 		assert.Equal(t, "Bearer owner-iam", in.Token)
-		return &factory.RegisterOut{Runner: factory.Identity{ID: 9, UUID: "uds-uuid-9", Name: in.Name}}, nil
+		assert.Contains(t, in.Capabilities, "cancelling")
+		return &factory.RegisterOut{Runner: factory.Identity{ID: 9, UUID: "uds-uuid-9", Name: in.Name, Ephemeral: true}}, nil
 	})
 	app.Post("/v1/runner/task", func(_ context.Context, in *factory.TaskIn) (*factory.TaskOut, error) {
 		assert.Equal(t, "uds-uuid-9", in.UUID)
@@ -93,13 +95,21 @@ func TestValidateBrokerListenAddrAndZapUnixCustomModeE2E(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o660), info.Mode().Perm())
 
 	t.Setenv("HANZO_RUNNER_BROKER", listenAddr)
-	regCli, err := client.New("https://factory.hanzo.ai", "", client.Brokered{}, false, 5*time.Second)
+	t.Setenv("HANZO_RUNNER_JOB", "99")
+	t.Setenv("HANZO_IAM_ASSERTION", "")
+	t.Setenv("HANZO_IAM_ISSUER", "")
+	t.Setenv("RUNNER_REGISTRATION_TOKEN", "")
+	cfg := &config.Config{}
+	cfg.Runner.File = filepath.Join(sockDir, ".runner")
+	cfg.Runner.FetchTimeout = 5 * time.Second
+	require.NoError(t, doRegister(ctx, cfg, &registerInputs{
+		InstanceAddr: "https://factory.hanzo.ai", RunnerName: "pod", Ephemeral: true,
+	}))
+	reg, err := config.LoadRegistration(cfg.Runner.File)
 	require.NoError(t, err)
-	regOut, err := regCli.Register(context.Background(), &factory.RegisterIn{Name: "pod"})
-	require.NoError(t, err)
-	assert.Equal(t, "uds-uuid-9", regOut.Runner.UUID)
+	assert.Equal(t, "uds-uuid-9", reg.UUID)
 
-	runCli, err := client.New("https://factory.hanzo.ai", regOut.Runner.UUID, client.Brokered{}, false, 5*time.Second)
+	runCli, err := client.New(reg.Address, reg.UUID, client.Brokered{}, false, 5*time.Second)
 	require.NoError(t, err)
 	taskOut, err := runCli.Task(context.Background(), &factory.TaskIn{Queue: 12})
 	require.NoError(t, err)

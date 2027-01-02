@@ -469,7 +469,7 @@ func loadExecCmd(ctx context.Context) *cobra.Command {
 
 	execCmd := &cobra.Command{
 		Use:   "exec",
-		Short: "Run workflow locally.",
+		Short: "Run a workflow in this VM.",
 		Args:  cobra.MaximumNArgs(20),
 		RunE:  runExec(ctx, &execArg),
 	}

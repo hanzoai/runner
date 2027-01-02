@@ -372,12 +372,13 @@ func doRegister(ctx context.Context, cfg *config.Config, inputs *registerInputs)
 	// Registering is also the reachability check: nothing else has to prove
 	// Hanzo Factory is there first.
 	out, err := cli.Register(ctx, &factory.RegisterIn{
-		Name:      reg.Name,
-		Version:   ver.Version(),
-		Labels:    ls,
-		Ephemeral: ephemeral,
-		Job:       jobID,
-		Owner:     inputs.Owner,
+		Name:         reg.Name,
+		Version:      ver.Version(),
+		Labels:       ls,
+		Ephemeral:    ephemeral,
+		Capabilities: ver.Capabilities(),
+		Job:          jobID,
+		Owner:        inputs.Owner,
 	})
 	if err != nil {
 		log.WithError(err).Error("poller: cannot register new runner")

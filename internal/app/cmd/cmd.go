@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/hanzoai/runner/internal/pkg/config"
 	"github.com/hanzoai/runner/internal/pkg/ver"
@@ -15,13 +16,36 @@ import (
 )
 
 func Execute(ctx context.Context) {
-	// ./runner
+	if err := command(ctx, "/").Execute(); err != nil {
+		os.Exit(1)
+	}
+}
+
+// The runner's host executor runs inside the build VM. Managed machines
+// submit work to Hanzo Factory even while their daemon is unavailable.
+func command(ctx context.Context, root string) *cobra.Command {
 	rootCmd := &cobra.Command{
-		Use:          "runner [event name to run]\nIf no event name passed, will default to \"on: push\"",
-		Short:        "Run Hanzo CI/CD, OCI v2 builds, and agentic sandbox workloads locally or inside hanzo-vm.",
+		Use:          "runner",
+		Short:        "Run Hanzo Factory jobs inside hanzo-vm.",
 		Args:         cobra.MaximumNArgs(1),
 		Version:      ver.Version(),
 		SilenceUsage: true,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			switch cmd.Name() {
+			case "register", "daemon", "exec", "oci-push":
+				for _, path := range []string{
+					"etc/hanzo/cloud-build",
+					"etc/systemd/system/hanzo-vm-k3s.service",
+					"etc/systemd/system/hanzo-host-tune.service",
+					"Library/LaunchAgents/ai.hanzo.hanzod.plist",
+				} {
+					if _, err := os.Lstat(filepath.Join(root, path)); !os.IsNotExist(err) {
+						return fmt.Errorf("host execution disabled. Use hanzo build --cloud or hanzo test --cloud")
+					}
+				}
+			}
+			return nil
+		},
 	}
 	configFile := ""
 	rootCmd.PersistentFlags().StringVarP(&configFile, "config", "c", "", "Config file path")
@@ -96,7 +120,5 @@ func Execute(ctx context.Context) {
 	// hide completion command
 	rootCmd.CompletionOptions.HiddenDefaultCmd = true
 
-	if err := rootCmd.Execute(); err != nil {
-		os.Exit(1)
-	}
+	return rootCmd
 }

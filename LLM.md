@@ -7,6 +7,10 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
 
 ## Architecture
 
+The supply chain check opens the checkout root before walking it. The image test requires Bun’s browser build to emit a metafile with its entry point.
+
+Site checks use the image’s Chromium via `CHROME_PATH` with a new profile in the worker VM. Fontconfig reads DejaVu from the image and writes its cache in the job home.
+
 - **Sovereign Supply Chain**: Built `FROM scratch` over a locked Hanzo OS Nix
   store closure (`flake.nix` / `flake.lock`, identical `nixos-25.05` revision as
   `hanzoai/os/sandbox/default.nix`) plus first-party local source compilation of
@@ -24,6 +28,8 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
   takes a newer one. A single-use runner uses them without asking their origin.
   Go 1.27.5, Bun 1.3.9, `uv`, `jq`, `yq`, `git`, `gcc`, Rust, Cargo, CMake,
   Ninja, bison and flex are verified offline on `PATH` for non-root `uid=1000`.
+  The final image builds and tests TypeScript offline. All Bun entry points resolve to the same file.
+  The same offline check runs with a fresh ramfs home. Its cache links only the image’s actions and tools.
 - **C builds**: `CPATH=/lib/devel/include` and `LIBRARY_PATH=/lib/devel/lib`
   hold zlib's headers and library, so a plain `./configure && make` finds
   them. `pkg-config` knows zlib too.

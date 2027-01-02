@@ -38,6 +38,22 @@ func TestEphemeralRequiresServerConfirmation(t *testing.T) {
 	}
 }
 
+func TestDeclareKeepsCancellationSupport(t *testing.T) {
+	cli := mocks.NewClient(t)
+	r := &Runner{client: cli}
+	cli.On("Declare", mock.Anything, mock.Anything).Return(
+		func(_ context.Context, in *factory.DeclareIn) (*factory.DeclareOut, error) {
+			require.Contains(t, in.Capabilities, "cancelling")
+			// A previous request must not be able to change the next one.
+			clear(in.Capabilities)
+			return &factory.DeclareOut{}, nil
+		}).Twice()
+	for range 2 {
+		_, err := r.Declare(t.Context(), nil)
+		require.NoError(t, err)
+	}
+}
+
 func TestFinalReportAfterCancellation(t *testing.T) {
 	logErr, stateErr := errors.New("log unavailable"), errors.New("state unavailable")
 	for _, tt := range []struct {

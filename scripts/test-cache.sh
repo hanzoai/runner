@@ -31,10 +31,47 @@ for node in "$tools"/node/22.*/"$arch"; do
   PATH=$node/bin:$PATH npm --version >/dev/null
 done
 
-# bun and setup-bun
+# Check both the default and fresh ramfs homes without starting a browser.
+test -x "${CHROME_PATH:?}"
+"$CHROME_PATH" --version | grep '^Chromium '
+test -r "${FONTCONFIG_FILE:?}"
+fc-match -f '%{family}\n' sans-serif | grep -F 'DejaVu Sans'
+
+# The image must run TypeScript builds and tests offline as the job user.
+test "$(command -v bun)" -ef /bin/bun
+test "$(command -v bunx)" -ef /bin/bun
+test "$HOME/.bun/bin/bun" -ef /bin/bun
 test "$(bun --version)" = 1.3.9
 test "$(bunx --version)" = 1.3.9
 test "$("$HOME/.bun/bin/bun" --version)" = 1.3.9
+bun --revision
+(
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  cd "$dir"
+  printf '%s\n' 'export const value: number = 42' > entry.ts
+  bun build entry.ts --target=bun --outfile=bundle.ts
+  cat > runtime.test.ts <<'TS'
+import { expect, test } from 'bun:test'
+import { value } from './bundle.ts'
+test('bundled TypeScript', () => expect(value).toBe(42))
+test('site builds identify the browser entry in the metafile', async () => {
+  const result = await Bun.build({
+    entrypoints: ['./entry.ts'],
+    target: 'browser',
+    outdir: './assets',
+    splitting: true,
+    metafile: true,
+  })
+  expect(result.success).toBe(true)
+  const meta = result.metafile
+  if (!meta) throw new Error('Bun.build(client) did not return metafile')
+  expect(Object.keys(meta.inputs).some(name => name.endsWith('entry.ts'))).toBe(true)
+  expect(Object.values(meta.outputs).some(out => out.entryPoint?.endsWith('entry.ts'))).toBe(true)
+})
+TS
+  bun test ./runtime.test.ts
+)
 
 # The actions, where the runner looks: the SHA-256 of what `uses:` says.
 while read -r uses commit; do

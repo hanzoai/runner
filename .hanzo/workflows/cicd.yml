@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   cicd:
-    uses: hanzoai/ci/.github/workflows/build.yml@f24e5490e4bdb3d00d16bd50336ff82a2fa50dc1
+    uses: hanzoai/ci/.github/workflows/build.yml@3104f27d2e1379c44ebb93d4c03bca21d0b733ec
     # Runners are consumed by immutable digest. Queuing the build alone
     # cannot prove that both architecture images and the version exist.
     with:
