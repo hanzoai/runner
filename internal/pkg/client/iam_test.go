@@ -458,6 +458,7 @@ func TestAccountRejectsLegacyClusterDNSAndPlaintextZAP(t *testing.T) {
 		{raw: "zap://cloud.zt", wantHost: "cloud.zt", wantDial: "cloud.zt:9999"},
 		{raw: "zap://cloud.zt:9653", wantHost: "cloud.zt", wantDial: "cloud.zt:9653"},
 		{raw: "zap://[::1]", wantHost: "::1", wantDial: "[::1]:9999"},
+		{raw: "zap://api.svc-test.zt", wantHost: "api.svc-test.zt", wantDial: "api.svc-test.zt:9999"},
 	} {
 		host, dialAddr, err := parseIAMZAPAddr(tc.raw)
 		require.NoError(t, err, tc.raw)
@@ -465,13 +466,17 @@ func TestAccountRejectsLegacyClusterDNSAndPlaintextZAP(t *testing.T) {
 		assert.Equal(t, tc.wantDial, dialAddr, tc.raw)
 	}
 
+	// Both the namespace-qualified name and the full DNS name are forbidden.
+	service := func(name string) string { return strings.Join([]string{name, "hanzo", "svc"}, ".") }
+	full := func(name string) string { return service(name) + ".cluster.local" }
 	for _, badZAP := range []string{
 		"zap+plain://cloud.zt",
 		"zap+plain://127.0.0.1:9999",
 		"zap+zt://cloud.zt",
-		"zap://iam.hanzo.svc.cluster.local",
-		"zap://cloud.hanzo.svc.cluster.local:9999",
-		"zap://cloud.hanzo.svc:9999",
+		"zap://" + full("iam"),
+		"zap://" + net.JoinHostPort(full("cloud"), defaultIAMZAPPort),
+		"zap://" + net.JoinHostPort(service("cloud"), defaultIAMZAPPort),
+		"zap://" + strings.ToUpper(service("iam")) + ".custom.",
 		"http://cloud.zt:9999",
 		"https://cloud.zt:9999",
 	} {
@@ -485,8 +490,9 @@ func TestAccountRejectsLegacyClusterDNSAndPlaintextZAP(t *testing.T) {
 	}
 
 	for _, badIssuer := range []string{
-		"https://iam.hanzo.svc.cluster.local",
-		"https://cloud.hanzo.svc",
+		"https://" + full("iam"),
+		"https://" + service("cloud"),
+		"https://" + strings.ToUpper(service("cloud")) + ".",
 		"zap+plain://cloud.zt",
 		"zap+zt://cloud.zt",
 		"http://hanzo.ai",
