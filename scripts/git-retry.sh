@@ -3,17 +3,27 @@
 # repeated: a push whose answer was lost may already have landed.
 real=/bin/git
 verb=
+sub=
+stdin=
 skip=0
 for a in "$@"; do
   if [ "$skip" = 1 ]; then skip=0; continue; fi
   case "$a" in
-    -c|-C) skip=1 ;;
+    --stdin) stdin=1 ;;
+    -c|-C) [ -n "$verb" ] || skip=1 ;;
     -*) ;;
-    *) verb=$a; break ;;
+    *)
+      if [ -z "$verb" ]; then verb=$a
+      elif [ -z "$sub" ]; then sub=$a
+      fi ;;
   esac
 done
-case "$verb" in
+# A second attempt has lost what the first read from stdin. git runs a
+# submodule's fetch and clone itself, not through here, so the update that
+# starts them is what is repeated.
+case "$verb${stdin:+ stdin}" in
   clone|fetch|ls-remote) ;;
+  submodule) [ "$sub" = update ] || exec "$real" "$@" ;;
   *) exec "$real" "$@" ;;
 esac
 err=$(mktemp) || exec "$real" "$@"

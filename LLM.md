@@ -46,8 +46,11 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
     linked into the tool cache, so `actions/setup-go` finds it without a
     download. `/lib/foreign` (`LD_LIBRARY_PATH`) holds zlib for toolchains a
     job downloads itself.
-  - `/usr/local/bin/git` repeats `clone`, `fetch` and `ls-remote` on 502, 503
-    and 504, with waits. It never repeats a push.
+  - `/usr/local/bin/git` repeats `clone`, `fetch`, `ls-remote` and `submodule
+    update` on 502, 503 and 504, with waits. It never repeats a push or a
+    command reading stdin. The clones made for `uses:` are go-git inside
+    `github.com/hanzoai/act` (`common/git`, `runner/action_cache.go`), out of reach.
+  - The Dockerfile builds the CLI and SPA from pinned commits.
   - The pinned image provides CMake, Perl and libclang for Rust native dependencies.
     CMake inherits Cargo's job limit unless the job supplies a tighter limit.
   - Node tests use the locked `mke2fs` and its config, `systemctl`, `nft` and

@@ -13,8 +13,8 @@
 FROM golang:1.27.5-bookworm AS go-builder
 
 ARG SPA_REPO=https://github.com/hanzoai/spa.git
-ARG SPA_REF=main
-ARG SPA_VERSION=v1.4.13
+ARG SPA_REF=00eef707a0ae46b0c03ecdfa53acaefcf382561e
+ARG SPA_VERSION=v1.4.13-4-g00eef70
 
 WORKDIR /build
 ENV GIT_TERMINAL_PROMPT=0 \
@@ -35,14 +35,16 @@ RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
     set -eu; \
     export GIT_CONFIG_GLOBAL=/run/hanzo.gitconfig; \
     go build -trimpath -ldflags="-s -w" -o /out/runner .; \
-    git clone --depth 1 --branch "${SPA_REF}" "${SPA_REPO}" /tmp/spa; \
+    git init -q /tmp/spa; \
+    git -C /tmp/spa fetch -q --depth 1 "${SPA_REPO}" "${SPA_REF}"; \
+    git -C /tmp/spa checkout -q FETCH_HEAD; \
     (cd /tmp/spa && GOWORK=off go build -trimpath -ldflags="-s -w -X main.version=${SPA_VERSION}" -o /out/spa .); \
     rm -rf /tmp/spa
 
 FROM nixos/nix:2.28.5 AS nix-builder
 
 ARG HANZO_CLI_REPO=https://factory.hanzo.ai/hanzoai/cli.git
-ARG HANZO_CLI_REF=main
+ARG HANZO_CLI_REF=b18771935ae36edcef65671426182f01a7e9bfbc
 
 WORKDIR /build
 COPY flake.nix flake.lock runner.version ./
@@ -107,7 +109,9 @@ RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
            GIT_SSL_CAINFO="$env_path/etc/ssl/certs/ca-bundle.crt" \
            CARGO_BUILD_JOBS=2 \
            CMAKE_BUILD_PARALLEL_LEVEL=2; \
-    git clone --depth 1 --branch "${HANZO_CLI_REF}" "${HANZO_CLI_REPO}" /tmp/hanzo-cli; \
+    git init -q /tmp/hanzo-cli; \
+    git -C /tmp/hanzo-cli fetch -q --depth 1 "${HANZO_CLI_REPO}" "${HANZO_CLI_REF}"; \
+    git -C /tmp/hanzo-cli checkout -q FETCH_HEAD; \
     (cd /tmp/hanzo-cli && cargo build --release --bin hanzo && install -m 0755 target/release/hanzo /rootfs/bin/hanzo); \
     ln -sf /bin/hanzo /rootfs/usr/local/bin/hanzo; \
     install -m 0755 scripts/git-retry.sh /rootfs/usr/local/bin/git; \

@@ -235,6 +235,36 @@ expect_refusal "HANZO_OCI_REGISTRY refuses legacy Kubernetes internal DNS" \
 expect_refusal "HANZO_RUNNER_BROKER must not be set alongside direct IAM" \
   RUNNER_INSTANCE_URL="https://factory.hanzo.ai" HANZO_RUNNER_BROKER="https://broker.zt" HANZO_IAM_ASSERTION="eyJ.eyJ.sig" sh "$runner_init"
 
+# The CLI and SPA are built from named commits, never a moving branch.
+for arg in SPA_REF HANZO_CLI_REF; do
+  grep -Eq "^ARG $arg=[0-9a-f]{40}$" "$root/Dockerfile" || fail "$arg must be a commit"
+done
+
+# git-retry: a stub stands for git and answers 502 once.
+mkdir -p "$rtmp/retry"
+sed "s|^real=/bin/git\$|real=$rtmp/retry/git|" "$root/scripts/git-retry.sh" >"$rtmp/retry/wrapper"
+cat >"$rtmp/retry/git" <<'MOCK'
+#!/bin/sh
+echo x >>"$CALLS"
+[ "$(wc -l <"$CALLS")" -gt 1 ] && { echo answer; exit 0; }
+echo 'half'
+echo 'fatal: The requested URL returned error: 502' >&2
+exit 128
+MOCK
+printf '#!/bin/sh\n' >"$rtmp/retry/sleep"
+chmod 0755 "$rtmp/retry/git" "$rtmp/retry/sleep"
+retried() {
+  : >"$rtmp/retry/calls"
+  out=$(CALLS="$rtmp/retry/calls" PATH="$rtmp/retry:$PATH" bash "$rtmp/retry/wrapper" "$@" 2>/dev/null) || :
+  echo "$(($(wc -l <"$rtmp/retry/calls"))) $out"
+}
+for cmd in "fetch origin" "-c protocol.version=2 clone url" "ls-remote url" "submodule --quiet update --init"; do
+  test "$(retried $cmd)" = "2 answer" || fail "git $cmd must be repeated after a 502, printing one answer"
+done
+for cmd in "push origin main" "fetch --stdin origin" "submodule foreach true"; do
+  test "$(retried $cmd)" = "1 half" || fail "git $cmd must run once"
+done
+
 if [ "$failures" -ne 0 ]; then
   printf 'FAILED: %d check(s) failed\n' "$failures" >&2
   exit 1
