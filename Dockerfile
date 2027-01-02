@@ -163,6 +163,11 @@ RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
     chmod 1777 /rootfs/tmp /rootfs/var/tmp /rootfs/work /rootfs/data /rootfs/run/hanzo-broker; \
     chown -R 1000:1000 /rootfs/opt/hostedtoolcache /rootfs/work /rootfs/data /rootfs/home/sandbox
 
+# Only the offline smoke check sees this unmodified, hash-pinned browser.
+RUN set -eu; \
+    chromium="$(nix build --no-link --print-out-paths .#chromiumTest)"; \
+    cp -a "$chromium"/chrome-linux /tmp/chromium
+
 FROM scratch
 
 COPY --from=nix-builder /layers/0/ /
@@ -192,6 +197,7 @@ ENV PATH=/home/sandbox/.local/bin:/home/sandbox/go/bin:/usr/local/go/bin:/usr/lo
     CMAKE_BUILD_PARALLEL_LEVEL=2 \
     LIBCLANG_PATH=/lib \
     LD_LIBRARY_PATH=/lib/loader \
+    FONTCONFIG_FILE=/etc/fonts/fonts.conf \
     CPATH=/lib/devel/include \
     LIBRARY_PATH=/lib/devel/lib \
     RUSTUP_INIT_SKIP_PATH_CHECK=yes \
@@ -222,6 +228,7 @@ RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/tes
     --mount=type=bind,source=scripts/test-postgres.sh,target=/tmp/test-postgres.sh \
     --mount=type=bind,source=scripts/test-desktop.sh,target=/tmp/test-desktop.sh \
     --mount=type=bind,source=scripts/test-loader.sh,target=/tmp/test-loader.sh \
+    --mount=type=bind,from=nix-builder,source=/tmp/chromium,target=/tmp/chromium \
     --mount=type=bind,source=scripts/test-cache.sh,target=/tmp/test-cache.sh \
     --mount=type=bind,source=scripts/test-configure.sh,target=/tmp/test-configure.sh \
     --mount=type=bind,source=scripts/actions.txt,target=/tmp/actions.txt \
@@ -239,7 +246,7 @@ RUN --network=none --mount=type=bind,source=scripts/test-rust.sh,target=/tmp/tes
     sh /tmp/test-vm-tools.sh; \
     sh /tmp/test-postgres.sh; \
     sh /tmp/test-desktop.sh; \
-    sh /tmp/test-loader.sh; \
+    sh /tmp/test-loader.sh /tmp/chromium/headless_shell; \
     sh /tmp/test-cache.sh; \
     sh /tmp/test-configure.sh; \
     hanzo --version; \

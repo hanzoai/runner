@@ -83,7 +83,7 @@ grep -Fq 'bash ${./scripts/test-desktop.sh}' "$root/flake.nix" || fail "Nix must
 grep -Fq 'sh /tmp/test-desktop.sh' "$root/Dockerfile" || fail "final image must test the desktop libraries"
 sh -n "$root/scripts/test-loader.sh" || fail "invalid loader test"
 grep -Fq 'sh ${./scripts/test-loader.sh}' "$root/flake.nix" || fail "runnerEnv must open the loader libraries"
-grep -Fq 'sh /tmp/test-loader.sh' "$root/Dockerfile" || fail "final image must open the loader libraries"
+grep -Fq 'sh /tmp/test-loader.sh /tmp/chromium/headless_shell' "$root/Dockerfile" || fail "final image must launch Playwright Chromium"
 sh -n "$root/scripts/test-configure.sh" || fail "invalid configure test"
 grep -Fq 'sh /tmp/test-configure.sh' "$root/Dockerfile" || fail "final image must build against bison, flex and zlib"
 sh -n "$root/scripts/test-cache.sh" || fail "invalid tool and action cache test"
