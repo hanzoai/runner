@@ -44,6 +44,7 @@
             git
             openssh
             jq
+            yq-go
             ripgrep
             fd
             tree
@@ -51,8 +52,8 @@
             procps
             tini
             python3
+            uv
             nodejs_22
-            go
             gcc
             gnumake
             bison
@@ -73,8 +74,6 @@
             zip
             rsync
           ])
-          ++ lib.optional (pkgs ? uv) pkgs.uv
-          ++ lib.optional (pkgs ? yq-go) pkgs.yq-go
           ++ lib.optional (pkgs ? pnpm) pkgs.pnpm
           ++ lib.optional (pkgs ? yarn) pkgs.yarn
 
@@ -255,6 +254,11 @@ EOF
               "$out/bin/perl" -e 'exit 0'
               test -x "$out/bin/clang"
               test -r "$out/lib/libclang.so"
+              "$out/bin/gcc" --version
+              "$out/bin/jq" --version
+              "$out/bin/yq" --version
+              "$out/bin/uv" --version
+              "$out/bin/bun" --version
               sh ${./scripts/test-vm-tools.sh} "$out"
               PATH="$out/bin:$PATH" sh ${./scripts/test-postgres.sh} "$out"
               LD_LIBRARY_PATH="$out/lib/loader" PATH="$out/bin:$PATH" sh ${./scripts/test-loader.sh}

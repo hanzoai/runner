@@ -15,12 +15,15 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
   (`hanzo`) and `hanzoai/spa` (`spa`) compiled from pinned commits and Bun
   1.3.9 pinned by SHA-256 in `scripts/bun.nix`. Zero vendored directories and zero unverified
   binary downloads.
-- **Nothing to download at job start**: Go 1.27.5 and Node 22 are in the tool
-  cache `setup-go` and `setup-node` read, and the actions of `scripts/actions.txt`
-  are in the action cache, each ref set to the commit recorded beside it, wherever
-  upstream has moved it since; editing that file takes a newer one. A single-use
-  runner uses them without asking their origin. Bun 1.3.9, Rust, Cargo, CMake,
-  Ninja, bison and flex are on `PATH`.
+- **Nothing to download at job start**: Go 1.27.5 (single copy from
+  `go-builder` at `/usr/local/go`, with writable `GOPATH=/home/sandbox/go` and
+  `GOCACHE=/home/sandbox/.cache/go-build`, no duplicate nixpkgs Go) and Node 22
+  are in the tool cache `setup-go` and `setup-node` read, and the actions of
+  `scripts/actions.txt` are in the action cache, each ref set to the commit
+  recorded beside it, wherever upstream has moved it since; editing that file
+  takes a newer one. A single-use runner uses them without asking their origin.
+  Go 1.27.5, Bun 1.3.9, `uv`, `jq`, `yq`, `git`, `gcc`, Rust, Cargo, CMake,
+  Ninja, bison and flex are verified offline on `PATH` for non-root `uid=1000`.
 - **C builds**: `CPATH=/lib/devel/include` and `LIBRARY_PATH=/lib/devel/lib`
   hold zlib's headers and library, so a plain `./configure && make` finds
   them. `pkg-config` knows zlib too.

@@ -83,11 +83,15 @@ reject_insecure_endpoint "HANZO_RUNNER_BROKER" "${HANZO_RUNNER_BROKER:-}"
 
 # 3. Ensure writable workspace, state, and temp directories for non-root uid=1000.
 export HOME="${HOME:-/home/sandbox}"
+export GOPATH="${GOPATH:-${HOME}/go}"
+export GOCACHE="${GOCACHE:-${HOME}/.cache/go-build}"
 for d in \
   "${TMPDIR:-/tmp}" \
   "${HANZO_WORK_DIR:-/work}" \
   "${HANZO_DATA_DIR:-/data}" \
   "${HOME}/.local/bin" \
+  "${GOPATH}/bin" \
+  "${GOCACHE}" \
   "${HOME}/.cache" \
   "${HOME}/.config"; do
   if [ ! -d "$d" ]; then

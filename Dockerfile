@@ -84,7 +84,9 @@ RUN --mount=type=secret,id=GIT_AUTH_TOKEN,required=false \
       /rootfs/etc/hanzo/pq-zap-tls \
       /rootfs/opt/hostedtoolcache \
       /rootfs/home/sandbox/.local/bin \
+      /rootfs/home/sandbox/go/bin \
       /rootfs/home/sandbox/.cache/act \
+      /rootfs/home/sandbox/.cache/go-build \
       /rootfs/home/sandbox/.cache \
       /rootfs/home/sandbox/.config; \
     nix path-info -r -s "$env_path" > /tmp/closure; \
@@ -173,8 +175,10 @@ COPY --from=nix-builder /layers/6/ /
 COPY --from=nix-builder /layers/7/ /
 COPY --from=nix-builder /rootfs/ /
 
-ENV PATH=/home/sandbox/.local/bin:/usr/local/go/bin:/usr/local/bin:/bin \
+ENV PATH=/home/sandbox/.local/bin:/home/sandbox/go/bin:/usr/local/go/bin:/usr/local/bin:/bin \
     HOME=/home/sandbox \
+    GOPATH=/home/sandbox/go \
+    GOCACHE=/home/sandbox/.cache/go-build \
     HANZO_WORK_DIR=/work \
     HANZO_DATA_DIR=/data \
     HANZO_VM_RUNTIME=hanzo-vm \

@@ -8,10 +8,20 @@ case "$(uname -m)" in
 esac
 tools=${RUNNER_TOOL_CACHE:?}
 
-# setup-go
+# setup-go and preinstalled Go on PATH (matches hanzoai/ci go_runtime detection)
 go=$tools/go/1.27.5/$arch
 test -f "$go.complete"
 test "$(GOTOOLCHAIN=local "$go/bin/go" env GOVERSION)" = go1.27.5
+go version | grep -Fq 'go1.27.5'
+test "$(go env GOVERSION)" = go1.27.5
+test -d "${GOPATH:?}" && test -w "$GOPATH"
+test -d "${GOCACHE:?}" && test -w "$GOCACHE"
+
+# Core pre-baked toolchains on PATH for non-root runner user
+for tool in uv gcc jq yq git; do
+  command -v "$tool" >/dev/null
+  "$tool" --version >/dev/null
+done
 
 # setup-node; corepack writes its shims beside node
 for node in "$tools"/node/22.*/"$arch"; do

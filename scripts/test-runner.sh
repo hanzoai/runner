@@ -95,6 +95,14 @@ grep -Fq 'sh /tmp/test-rust.sh 1.100.1 "$host" x86_64-pc-windows-gnu x86_64-appl
 grep -Fxq 'FROM golang:1.27.5-bookworm AS go-builder' "$root/Dockerfile" || fail "Go builder must match bundled Go"
 grep -Fxq 'go 1.27.5' "$root/go.mod" || fail "Runner Go directive must match the builder"
 grep -Fq 'test "$(GOTOOLCHAIN=local go env GOVERSION)" = go1.27.5' "$root/Dockerfile" || fail "final image must verify bundled Go"
+grep -Fq 'GOPATH=/home/sandbox/go' "$root/Dockerfile" || fail "Dockerfile must export writable GOPATH"
+grep -Fq 'GOCACHE=/home/sandbox/.cache/go-build' "$root/Dockerfile" || fail "Dockerfile must export writable GOCACHE"
+grep -Fq '/usr/local/go/bin' "$root/Dockerfile" || fail "Dockerfile must place /usr/local/go/bin on PATH"
+if grep -Eq '^[[:space:]]+go$' "$root/flake.nix"; then
+  fail "flake.nix must not duplicate nixpkgs go alongside bundled Go 1.27.5"
+fi
+grep -Eq '^[[:space:]]+uv$' "$root/flake.nix" || fail "flake.nix must require uv unconditionally"
+grep -Eq '^[[:space:]]+yq-go$' "$root/flake.nix" || fail "flake.nix must require yq-go unconditionally"
 
 if command -v nix-instantiate >/dev/null 2>&1; then
   if nix-instantiate --parse "$root/flake.nix" >/dev/null; then
@@ -165,14 +173,15 @@ run_init() {
     HANZO_RUNNER_BIN="$rtmp/bin/runner" "$@"
 }
 
-# PQ CA trust + CD explicit command execution
-merged=$(
+# PQ CA trust + CD explicit command execution + writable Go dirs
+go_env=$(
   run_init SSL_CERT_FILE="$rtmp/sys-ca.crt" HANZO_PQ_CA_CERT="$rtmp/pq/ca.crt" \
-    sh "$runner_init" sh -c 'cat "$SSL_CERT_FILE"'
+    sh "$runner_init" sh -c 'test -w "$GOPATH" && test -w "$GOCACHE" && printf "%s|%s\n" "$GOPATH" "$GOCACHE" && cat "$SSL_CERT_FILE"'
 )
-case "$merged" in
-  *SYS-CA*PQ-CA*) echo "ok: PQ ZAP TLS CA bundle merged for CD/GitOps commands" ;;
-  *) fail "PQ ZAP TLS CA merge failed" ;;
+case "$go_env" in
+  *"$rtmp/home/go|$rtmp/home/.cache/go-build"*SYS-CA*PQ-CA*)
+    echo "ok: PQ ZAP TLS CA bundle merged and writable GOPATH/GOCACHE initialized" ;;
+  *) fail "PQ ZAP TLS CA merge or GOPATH/GOCACHE initialization failed" ;;
 esac
 
 # Direct oci-push subcommand dispatch
