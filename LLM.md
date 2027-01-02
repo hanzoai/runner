@@ -37,6 +37,9 @@ inside `hanzo-vm` (`/dev/kvm`, Kubernetes `RuntimeClass` `vm` with handler
   for a minute while IAM's replicas are replaced (not at a host's registration).
   A claim whose answer was lost gets its task only from a Factory that sends a
   task again, which is deployed before this runner.
+- **Priority**: the runner gives itself nice 19 before it takes a job, and every
+  job inherits it. Jobs use all the processor time other programs leave, and
+  none they need (`internal/app/cmd/priority_unix.go`).
 - **Pure-PQ ZAP & Native `.zt` Only**:
   - Build steps mount `scripts/gitconfig` read-only. Git reads the existing
     build secret on demand for the two Hanzo origins without logging it or

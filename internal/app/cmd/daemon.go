@@ -36,6 +36,9 @@ func runDaemon(ctx context.Context, daemArgs *daemonArgs, configFile *string) fu
 
 		initLogging(cfg)
 		log.Infoln("Starting runner daemon")
+		if err := yield(); err != nil {
+			log.WithError(err).Warn("jobs keep the priority of other programs")
+		}
 
 		reg, err := config.LoadRegistration(cfg.Runner.File)
 		if os.IsNotExist(err) {
