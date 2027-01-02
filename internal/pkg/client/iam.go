@@ -28,7 +28,12 @@ type Tokens interface {
 
 // leeway is how long before a token expires that a new one is asked for, so a token
 // never lapses between being chosen and being read by Hanzo Factory.
-const leeway = time.Minute
+const (
+	leeway            = time.Minute
+	iamAttemptTimeout = 20 * time.Second
+	iamMaxAttempts    = 4 // initial attempt + 3 retries with 1s, 2s, 4s exponential backoff
+	iamRetryBaseDelay = time.Second
+)
 
 // Account is the runner credential of one owner, a person or an organization, issued to
 // that owner by Hanzo IAM. It is a file, which the runner exchanges at IAM for access
@@ -36,12 +41,14 @@ const leeway = time.Minute
 // it is and no secret of a shared application is held. The file is read at each exchange,
 // because its owner replaces it before it expires.
 type Account struct {
-	issuer    string
-	assertion string // file path or inline JWT when inline is true
-	inline    bool   // assertion holds a raw JWT rather than a file path
-	audience  string
-	private   bool // the file is its reader's alone: a host's broker, whose steps run as another user
-	http      *http.Client
+	issuer      string
+	assertion   string // file path or inline JWT when inline is true
+	inline      bool   // assertion holds a raw JWT rather than a file path
+	audience    string
+	private     bool // the file is its reader's alone: a host's broker, whose steps run as another user
+	http        *http.Client
+	maxAttempts int           // bounded retry attempts; defaults to iamMaxAttempts
+	retryDelay  time.Duration // base exponential backoff delay (d, 2d, 4d); defaults to iamRetryBaseDelay
 
 	mu      sync.Mutex
 	token   string
@@ -74,14 +81,16 @@ func HostAccountFromEnv() (*Account, error) { return accountFromEnv(true) }
 
 func accountFromEnv(private bool) (*Account, error) {
 	rawAssertion := strings.TrimSpace(os.Getenv("HANZO_IAM_ASSERTION"))
+	rawIssuer := strings.TrimRight(strings.TrimSpace(os.Getenv("HANZO_IAM_ISSUER")), "/")
 	inline := !private && isInlineJWT(rawAssertion)
 	a := &Account{
-		issuer:    strings.TrimRight(os.Getenv("HANZO_IAM_ISSUER"), "/"),
-		assertion: rawAssertion,
-		inline:    inline,
-		audience:  os.Getenv("HANZO_IAM_AUDIENCE"),
-		private:   private,
-		http:      &http.Client{Timeout: 10 * time.Second},
+		issuer:      rawIssuer,
+		assertion:   rawAssertion,
+		inline:      inline,
+		audience:    os.Getenv("HANZO_IAM_AUDIENCE"),
+		private:     private,
+		maxAttempts: iamMaxAttempts,
+		retryDelay:  iamRetryBaseDelay,
 	}
 	if a.audience == "" {
 		a.audience = "hanzo-git"
@@ -91,6 +100,15 @@ func accountFromEnv(private bool) (*Account, error) {
 			return nil, fmt.Errorf("%s is not set: the runner signs in with its owner's Hanzo IAM runner credential", name)
 		}
 	}
+	issuerURL, err := validateIAMURL("HANZO_IAM_ISSUER", a.issuer)
+	if err != nil {
+		return nil, err
+	}
+	httpClient, err := newIAMHTTPClient(issuerURL, os.Getenv("HANZO_IAM_ZAP_ADDR"), pqTLSPath)
+	if err != nil {
+		return nil, err
+	}
+	a.http = httpClient
 	if inline {
 		// Scrub from process env immediately once captured in memory so child
 		// workflow step processes never inherit the runner's IAM assertion.
@@ -195,6 +213,9 @@ func (a *Account) endpoint(ctx context.Context) (string, error) {
 		if strings.TrimRight(found.Issuer, "/") != a.issuer || found.Token == "" {
 			return "", fmt.Errorf("%s is not the issuer it says it is", a.issuer)
 		}
+		if _, err := validateIAMURL("token_endpoint", found.Token); err != nil {
+			return "", fmt.Errorf("discover %s: %w", a.issuer, err)
+		}
 		a.url = found.Token
 		return a.url, nil
 	}
@@ -210,6 +231,50 @@ type Refusal struct {
 func (r *Refusal) Error() string { return r.Status }
 
 func (a *Account) do(req *http.Request, into any) error {
+	attempts := a.maxAttempts
+	if attempts <= 0 {
+		attempts = iamMaxAttempts
+	}
+	baseDelay := a.retryDelay
+	if baseDelay <= 0 {
+		baseDelay = iamRetryBaseDelay
+	}
+	ctx := req.Context()
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		attemptReq := req
+		if attempt > 0 {
+			if req.Body != nil && req.Body != http.NoBody && req.GetBody == nil {
+				return lastErr
+			}
+			attemptReq = req.Clone(ctx)
+			if req.GetBody != nil {
+				body, err := req.GetBody()
+				if err != nil {
+					return err
+				}
+				attemptReq.Body = body
+			}
+		}
+		err := a.doOnce(attemptReq, into)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if ctx.Err() != nil || !Transient(err) || attempt+1 >= attempts {
+			return err
+		}
+		wait := baseDelay << attempt
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+	}
+	return lastErr
+}
+
+func (a *Account) doOnce(req *http.Request, into any) error {
 	resp, err := a.http.Do(req)
 	if err != nil {
 		return err

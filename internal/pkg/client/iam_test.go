@@ -4,18 +4,31 @@
 package client
 
 import (
+	"bufio"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/valyala/fasthttp"
+	zaphttp "zap-proto.io/http"
 )
 
 // issuer is Hanzo IAM as a runner sees it: a discovery document and a token endpoint that
@@ -341,4 +354,326 @@ func TestAccountInlineJWTDirectNativeIAMAndEnvScrub(t *testing.T) {
 	assert.Equal(t, "token-1", tok)
 	assert.EqualValues(t, 1, grants.Load())
 	assert.Equal(t, jwtVal, seen.Load().(string))
+}
+
+func TestAccountRetryOnTimeoutAndServerFault(t *testing.T) {
+	t.Run("recovers after transient discovery timeouts", func(t *testing.T) {
+		var discoverAttempts atomic.Int32
+		var tokenAttempts atomic.Int32
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/.well-known/openid-configuration":
+				http.NotFound(w, r)
+			case "/v1/iam/.well-known/openid-configuration":
+				if discoverAttempts.Add(1) <= 2 {
+					select {
+					case <-r.Context().Done():
+					case <-time.After(300 * time.Millisecond):
+					}
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"issuer":         srv.URL,
+					"token_endpoint": srv.URL + "/v1/iam/oauth/token",
+				})
+			case "/v1/iam/oauth/token":
+				_ = r.ParseForm()
+				if r.PostForm.Get("assertion") != "owner-credential" {
+					http.Error(w, "missing assertion", http.StatusBadRequest)
+					return
+				}
+				if tokenAttempts.Add(1) == 1 {
+					http.Error(w, "transient spike", http.StatusServiceUnavailable)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token": "recovered-token",
+					"expires_in":   600,
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		t.Setenv("HANZO_IAM_ZAP_ADDR", "")
+		t.Setenv("HANZO_IAM_ISSUER", srv.URL)
+		t.Setenv("HANZO_IAM_ASSERTION", credentialFile(t, "owner-credential"))
+
+		a, err := AccountFromEnv()
+		require.NoError(t, err)
+		assert.Equal(t, iamAttemptTimeout, a.http.Timeout)
+		a.http.Timeout = 60 * time.Millisecond
+		a.retryDelay = 10 * time.Millisecond
+
+		tok, err := a.Token(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, "recovered-token", tok)
+		assert.EqualValues(t, 3, discoverAttempts.Load(), "discovery should succeed on 3rd attempt after 2 timeouts")
+		assert.EqualValues(t, 2, tokenAttempts.Load(), "token exchange should replay POST body and recover after 503")
+	})
+
+	t.Run("definitive 4xx refusal is not retried", func(t *testing.T) {
+		var calls atomic.Int32
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/.well-known/openid-configuration":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"issuer":         srv.URL,
+					"token_endpoint": srv.URL + "/token",
+				})
+			case "/token":
+				calls.Add(1)
+				http.Error(w, "denied", http.StatusUnauthorized)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		t.Setenv("HANZO_IAM_ZAP_ADDR", "")
+		t.Setenv("HANZO_IAM_ISSUER", srv.URL)
+		t.Setenv("HANZO_IAM_ASSERTION", credentialFile(t, "owner-credential"))
+
+		a, err := AccountFromEnv()
+		require.NoError(t, err)
+		a.retryDelay = 10 * time.Millisecond
+
+		_, err = a.Token(t.Context())
+		require.Error(t, err)
+		assert.EqualValues(t, 1, calls.Load())
+	})
+}
+
+func TestAccountRejectsLegacyClusterDNSAndPlaintextZAP(t *testing.T) {
+	cred := credentialFile(t, "owner-credential")
+
+	for _, tc := range []struct {
+		raw      string
+		wantHost string
+		wantDial string
+	}{
+		{raw: "zap://cloud.zt", wantHost: "cloud.zt", wantDial: "cloud.zt:9999"},
+		{raw: "zap://cloud.zt:9653", wantHost: "cloud.zt", wantDial: "cloud.zt:9653"},
+		{raw: "zap://[::1]", wantHost: "::1", wantDial: "[::1]:9999"},
+	} {
+		host, dialAddr, err := parseIAMZAPAddr(tc.raw)
+		require.NoError(t, err, tc.raw)
+		assert.Equal(t, tc.wantHost, host, tc.raw)
+		assert.Equal(t, tc.wantDial, dialAddr, tc.raw)
+	}
+
+	for _, badZAP := range []string{
+		"zap+plain://cloud.zt",
+		"zap+plain://127.0.0.1:9999",
+		"zap+zt://cloud.zt",
+		"zap://iam.hanzo.svc.cluster.local",
+		"zap://cloud.hanzo.svc.cluster.local:9999",
+		"zap://cloud.hanzo.svc:9999",
+		"http://cloud.zt:9999",
+		"https://cloud.zt:9999",
+	} {
+		t.Run("zap_addr/"+badZAP, func(t *testing.T) {
+			t.Setenv("HANZO_IAM_ISSUER", "https://hanzo.ai")
+			t.Setenv("HANZO_IAM_ASSERTION", cred)
+			t.Setenv("HANZO_IAM_ZAP_ADDR", badZAP)
+			_, err := AccountFromEnv()
+			require.Error(t, err, "must reject %q", badZAP)
+		})
+	}
+
+	for _, badIssuer := range []string{
+		"https://iam.hanzo.svc.cluster.local",
+		"https://cloud.hanzo.svc",
+		"zap+plain://cloud.zt",
+		"zap+zt://cloud.zt",
+		"http://hanzo.ai",
+	} {
+		t.Run("issuer/"+badIssuer, func(t *testing.T) {
+			t.Setenv("HANZO_IAM_ZAP_ADDR", "")
+			t.Setenv("HANZO_IAM_ISSUER", badIssuer)
+			t.Setenv("HANZO_IAM_ASSERTION", cred)
+			_, err := AccountFromEnv()
+			require.Error(t, err, "must reject %q", badIssuer)
+		})
+	}
+
+	t.Run("explicit zap addr fails closed without pq tls bundle", func(t *testing.T) {
+		prev := pqTLSPath
+		pqTLSPath = filepath.Join(t.TempDir(), "missing-pq-tls")
+		t.Cleanup(func() { pqTLSPath = prev })
+
+		t.Setenv("HANZO_IAM_ISSUER", "https://hanzo.ai")
+		t.Setenv("HANZO_IAM_ASSERTION", cred)
+		t.Setenv("HANZO_IAM_ZAP_ADDR", "zap://cloud.zt")
+		_, err := AccountFromEnv()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "pure-pq tls bundle")
+	})
+}
+
+func stageIAMMLDSA65Bundle(t *testing.T, ipSAN string) string {
+	t.Helper()
+	dir := t.TempDir()
+
+	caKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "hanzo-pq-test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, caKey.Public(), caKey)
+	require.NoError(t, err)
+	caCert, err := x509.ParseCertificate(caDER)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ca.crt"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0o600))
+
+	leafKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: defaultPQTLSServerName},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		DNSNames:     []string{defaultPQTLSServerName, "localhost"},
+		IPAddresses:  []net.IP{net.ParseIP(ipSAN)},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, leafKey.Public(), caKey)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(leafKey)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tls.crt"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tls.key"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600))
+	return dir
+}
+
+func startMockPQZAPIAMServer(t *testing.T, pqDir, expectedIssuer, expectedToken string) (string, *atomic.Uint32, *atomic.Int32) {
+	t.Helper()
+	srvCert, err := tls.LoadX509KeyPair(filepath.Join(pqDir, "tls.crt"), filepath.Join(pqDir, "tls.key"))
+	require.NoError(t, err)
+	caPEM, err := os.ReadFile(filepath.Join(pqDir, "ca.crt"))
+	require.NoError(t, err)
+	caPool := x509.NewCertPool()
+	require.True(t, caPool.AppendCertsFromPEM(caPEM))
+
+	srvTLS := &tls.Config{
+		Certificates:           []tls.Certificate{srvCert},
+		ClientCAs:              caPool,
+		ClientAuth:             tls.RequireAndVerifyClientCert,
+		MinVersion:             tls.VersionTLS13,
+		MaxVersion:             tls.VersionTLS13,
+		CurvePreferences:       []tls.CurveID{tls.MLKEM1024},
+		SessionTicketsDisabled: true,
+	}
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	tlsLn := tls.NewListener(rawLn, srvTLS)
+	t.Cleanup(func() { _ = tlsLn.Close() })
+
+	var curve atomic.Uint32
+	var handled atomic.Int32
+	go func() {
+		for {
+			c, err := tlsLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				tc, ok := conn.(*tls.Conn)
+				if !ok {
+					return
+				}
+				if err := tc.Handshake(); err != nil {
+					return
+				}
+				curve.Store(uint32(tc.ConnectionState().CurveID))
+
+				br := bufio.NewReader(tc)
+				frame, err := readZAPFrame(br)
+				if err != nil {
+					return
+				}
+				var req fasthttp.Request
+				if err := zaphttp.UnmarshalRequest(frame, &req); err != nil {
+					return
+				}
+				handled.Add(1)
+
+				var resp fasthttp.Response
+				path := string(req.URI().Path())
+				host := string(req.Header.Host())
+				switch {
+				case path == "/v1/iam/.well-known/openid-configuration" && strings.EqualFold(host, "hanzo.ai"):
+					resp.SetStatusCode(fasthttp.StatusOK)
+					resp.Header.SetContentType("application/json")
+					resp.SetBodyString(`{"issuer":"` + expectedIssuer + `","token_endpoint":"` + expectedIssuer + `/v1/iam/oauth/token"}`)
+				case path == "/v1/iam/oauth/token" && string(req.Header.Method()) == fasthttp.MethodPost && strings.EqualFold(host, "hanzo.ai"):
+					resp.SetStatusCode(fasthttp.StatusOK)
+					resp.Header.SetContentType("application/json")
+					resp.SetBodyString(`{"access_token":"` + expectedToken + `","expires_in":600}`)
+				default:
+					resp.SetStatusCode(fasthttp.StatusNotFound)
+				}
+				rawResp, err := zaphttp.MarshalResponse(&resp)
+				if err != nil {
+					return
+				}
+				var hdr [4]byte
+				binary.BigEndian.PutUint32(hdr[:], uint32(len(rawResp)))
+				_, _ = tc.Write(hdr[:])
+				_, _ = tc.Write(rawResp)
+			}(c)
+		}
+	}()
+	return rawLn.Addr().String(), &curve, &handled
+}
+
+func TestAccountPurePQZAPDiscoveryAndTokenExchange(t *testing.T) {
+	pqDir := stageIAMMLDSA65Bundle(t, "127.0.0.1")
+	prevPQ := pqTLSPath
+	pqTLSPath = pqDir
+	t.Cleanup(func() { pqTLSPath = prevPQ })
+
+	addr, curve, handled := startMockPQZAPIAMServer(t, pqDir, "https://hanzo.ai", "pq-zap-token")
+
+	t.Run("explicit HANZO_IAM_ZAP_ADDR", func(t *testing.T) {
+		t.Setenv("HANZO_IAM_ISSUER", "https://hanzo.ai")
+		t.Setenv("HANZO_IAM_ZAP_ADDR", "zap://"+addr)
+		t.Setenv("HANZO_IAM_ASSERTION", credentialFile(t, "owner-credential"))
+
+		a, err := AccountFromEnv()
+		require.NoError(t, err)
+		tok, err := a.Token(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, "pq-zap-token", tok)
+		assert.Equal(t, uint32(tls.MLKEM1024), curve.Load())
+		assert.GreaterOrEqual(t, handled.Load(), int32(3))
+	})
+
+	t.Run("auto Pure-PQ ZAP when pq tls bundle exists", func(t *testing.T) {
+		prevDefault := defaultIAMZAPAddr
+		defaultIAMZAPAddr = "zap://" + addr
+		t.Cleanup(func() { defaultIAMZAPAddr = prevDefault })
+
+		t.Setenv("HANZO_IAM_ISSUER", "https://hanzo.ai")
+		t.Setenv("HANZO_IAM_ZAP_ADDR", "")
+		t.Setenv("HANZO_IAM_ASSERTION", credentialFile(t, "owner-credential"))
+
+		a, err := AccountFromEnv()
+		require.NoError(t, err)
+		tok, err := a.Token(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, "pq-zap-token", tok)
+		assert.Equal(t, uint32(tls.MLKEM1024), curve.Load())
+	})
 }
