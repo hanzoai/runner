@@ -14,6 +14,7 @@ import (
 
 	"github.com/hanzoai/runner/internal/pkg/client"
 	"github.com/hanzoai/runner/internal/pkg/config"
+	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	factory "hanzo.ai/git/modules/actions/runner"
 	"zap-proto.io/zip"
@@ -44,6 +45,107 @@ func stoppedReporter(t *testing.T, sink finalSink) *Reporter {
 	close(r.daemon)
 	r.logOffset = 7
 	return r
+}
+
+func TestFactoryCancellationDuringStep(t *testing.T) {
+	for _, tc := range []struct {
+		result string
+		before bool
+	}{
+		{"success", true},  // step finishes while the cancellation reply is in flight
+		{"failure", false}, // cleanup reports after the executor is interrupted
+	} {
+		t.Run(tc.result, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg, err := config.LoadDefault("")
+				require.NoError(t, err)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				reply := make(chan struct{})
+				var states []factory.Result
+				var sealed bool
+				sink := finalSink{
+					seal: func(call context.Context, in *factory.LogIn) (*factory.LogOut, error) {
+						sealed = in.Last && call.Err() == nil
+						return &factory.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
+					},
+					settle: func(call context.Context, in *factory.StateIn) (*factory.StateOut, error) {
+						states = append(states, in.State.Result)
+						if len(states) == 1 {
+							select {
+							case <-reply:
+							case <-call.Done():
+								return nil, call.Err()
+							}
+						} else if !sealed || call.Err() != nil {
+							return nil, errors.New("expected a live final report after sealing logs")
+						}
+						return &factory.StateOut{State: factory.State{ID: in.State.ID, Result: factory.Cancelled}}, nil
+					},
+				}
+				r := NewReporter(ctx, cancel, sink, &factory.Task{ID: 39}, cfg)
+				r.ResetSteps(1)
+				r.RunDaemon()
+				fire := func(data log.Fields) {
+					require.NoError(t, r.Fire(&log.Entry{Time: time.Now(), Data: data}))
+				}
+				fire(log.Fields{"stage": "Main", "stepNumber": 0, "raw_output": false})
+				synctest.Wait()
+				require.Equal(t, []factory.Result{factory.Pending}, states)
+				require.NoError(t, ctx.Err())
+				if tc.before {
+					fire(log.Fields{"jobResult": tc.result})
+				}
+				close(reply)
+				synctest.Wait()
+				require.ErrorIs(t, ctx.Err(), context.Canceled)
+				if !tc.before {
+					fire(log.Fields{"jobResult": tc.result})
+				}
+				// A queued notification must not send another heartbeat.
+				require.NoError(t, r.ReportState(false))
+				require.NoError(t, r.CloseEphemeral(""))
+				require.Equal(t, []factory.Result{factory.Pending, factory.Cancelled}, states)
+				require.Equal(t, factory.Cancelled, r.Result())
+			})
+		})
+	}
+}
+
+func TestStateTimeoutIsNotCancellation(t *testing.T) {
+	cfg, err := config.LoadDefault("")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r := NewReporter(ctx, cancel, finalSink{
+		settle: func(context.Context, *factory.StateIn) (*factory.StateOut, error) {
+			return nil, context.DeadlineExceeded
+		},
+	}, &factory.Task{ID: 39}, cfg)
+	require.ErrorIs(t, r.ReportState(false), context.DeadlineExceeded)
+	require.NoError(t, ctx.Err())
+	require.Equal(t, factory.Pending, r.Result())
+}
+
+func TestTaskDeadlineReportsFailure(t *testing.T) {
+	cfg, err := config.LoadDefault("")
+	require.NoError(t, err)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	var result factory.Result
+	r := NewReporter(ctx, cancel, finalSink{
+		seal: func(_ context.Context, in *factory.LogIn) (*factory.LogOut, error) {
+			return &factory.LogOut{Ack: in.Index + int64(len(in.Lines))}, nil
+		},
+		settle: func(_ context.Context, in *factory.StateIn) (*factory.StateOut, error) {
+			result = in.State.Result
+			return &factory.StateOut{State: in.State}, nil
+		},
+	}, &factory.Task{ID: 39}, cfg)
+	r.RunDaemon()
+	require.NoError(t, r.CloseEphemeral(ctx.Err().Error()))
+	require.Equal(t, factory.Failure, result)
+	require.Equal(t, factory.Failure, r.Result())
 }
 
 func TestFinalDeliveryAcrossWriterOutage(t *testing.T) {

@@ -412,8 +412,9 @@ func (r *Runner) RunningCount() int64 {
 
 func (r *Runner) Declare(ctx context.Context, labels []string) (*factory.DeclareOut, error) {
 	out, err := r.client.Declare(ctx, &factory.DeclareIn{
-		Version: ver.Version(),
-		Labels:  labels,
+		Version:      ver.Version(),
+		Labels:       labels,
+		Capabilities: ver.Capabilities(),
 	})
 	// Only Factory can confirm that settling the task retires this identity.
 	// Requested flags and stale registration files cannot establish that.

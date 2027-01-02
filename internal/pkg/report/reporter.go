@@ -41,6 +41,7 @@ type Reporter struct {
 	lastLogBufferRows int
 
 	state        *factory.State
+	cancelled    bool // Confirmed by Factory. A local timeout or shutdown is not a cancellation.
 	stateChanged bool
 	stateMu      sync.RWMutex
 	outputs      sync.Map
@@ -104,6 +105,14 @@ func NewReporter(ctx context.Context, cancel context.CancelFunc, client client.C
 func (r *Reporter) Result() factory.Result {
 	r.stateMu.RLock()
 	defer r.stateMu.RUnlock()
+	return r.resultLocked()
+}
+
+// A cleanup step can report success or failure after Factory stopped the job.
+func (r *Reporter) resultLocked() factory.Result {
+	if r.cancelled {
+		return factory.Cancelled
+	}
 	return r.state.Result
 }
 
@@ -512,20 +521,20 @@ func (r *Reporter) ReportState(reportResult bool) error {
 	last := r.lastReportedAtNanos.Load()
 	withinHeartbeatInterval := last != 0 && time.Since(time.Unix(0, last)) < r.stateReportInterval
 	r.stateMu.Lock()
-	if !reportResult && !r.stateChanged && len(outputs) == 0 && withinHeartbeatInterval {
+	if !reportResult && (r.cancelled || (!r.stateChanged && len(outputs) == 0 && withinHeartbeatInterval)) {
 		r.stateMu.Unlock()
 		return nil
 	}
 	// A copy, so the steps this report describes cannot change under it while the
 	// call is in flight. Step holds no references, so cloning the slice is deep.
 	state := *r.state
+	state.Result = factory.Pending
+	if reportResult {
+		state.Result = r.resultLocked()
+	}
 	state.Steps = slices.Clone(r.state.Steps)
 	r.stateChanged = false
 	r.stateMu.Unlock()
-
-	if !reportResult {
-		state.Result = factory.Pending
-	}
 
 	start := time.Now()
 	ctx, cancel := r.deliveryContext(reportResult)
@@ -551,6 +560,9 @@ func (r *Reporter) ReportState(reportResult bool) error {
 	}
 
 	if out.State.Result == factory.Cancelled {
+		r.stateMu.Lock()
+		r.cancelled = true
+		r.stateMu.Unlock()
 		r.cancel()
 	}
 

@@ -9,3 +9,9 @@ var version = "dev"
 func Version() string {
 	return version
 }
+
+// Capabilities lists the protocol features this runner implements. Factory
+// replaces the list on each declaration, so both requests need their own copy.
+func Capabilities() []string {
+	return []string{"cancelling"}
+}
